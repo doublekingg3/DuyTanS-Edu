@@ -19,10 +19,12 @@ import {
   Tag,
   Edit2,
   X,
-  Filter
+  Filter,
+  BarChart3
 } from 'lucide-react';
 import { useAlert } from '../contexts/AlertContext';
 import { canUserEdit } from '../lib/permissions';
+import AttendanceAnalyticsReport from './AttendanceAnalyticsReport';
 
 interface TeacherAttendanceProps {
   role?: string;
@@ -33,6 +35,7 @@ interface TeacherAttendanceProps {
   classId: string;
   className?: string;
   onEditStudent: (student: Student) => void;
+  enableAttendanceAnalytics?: boolean;
 }
 
 const getLocalDateISO = (date: Date = new Date()) => {
@@ -56,7 +59,8 @@ export default function TeacherAttendance({
   allStudents,
   classId,
   className = '',
-  onEditStudent
+  onEditStudent,
+  enableAttendanceAnalytics = false
 }: TeacherAttendanceProps) {
   const { showAlert } = useAlert();
   const currentClass = classes?.find(c => c.id === classId);
@@ -74,6 +78,9 @@ export default function TeacherAttendance({
   const [statusFilter, setStatusFilter] = useState<'all' | 'present' | 'absent' | 'late' | 'leave_early' | 'unmarked'>('all');
   const [editingReasonStudentId, setEditingReasonStudentId] = useState<string | null>(null);
   const [reasonInput, setReasonInput] = useState('');
+
+  // Chế độ xem Báo cáo thống kê & Cảnh báo sớm (chỉ dành cho GV và BGH)
+  const [showAnalyticsReport, setShowAnalyticsReport] = useState(false);
 
   // Modal Xuất Excel theo Ngày / Tuần / Tháng
   const [showExportModal, setShowExportModal] = useState(false);
@@ -802,16 +809,35 @@ export default function TeacherAttendance({
             )}
           </div>
 
-          <div className="flex items-center gap-2 w-full sm:w-auto">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            {/* Nút Báo cáo thống kê & Cảnh báo sớm (Chỉ hiển thị cho Giáo viên & BGH khi bật trong Cấu hình hệ thống) */}
+            {enableAttendanceAnalytics && role !== 'parent' && (
+              <button
+                type="button"
+                onClick={() => setShowAnalyticsReport(prev => !prev)}
+                className={`flex-1 sm:flex-none px-3.5 py-2 font-bold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap cursor-pointer ${
+                  showAnalyticsReport
+                    ? 'bg-indigo-700 text-white ring-2 ring-indigo-300'
+                    : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200'
+                }`}
+                title="Xem báo cáo thống kê học sinh vắng theo tuần, tháng và thang điểm cảnh báo sớm AI"
+              >
+                <BarChart3 className="w-4 h-4 shrink-0" />
+                <span>{showAnalyticsReport ? 'Đóng báo cáo' : 'Báo cáo thống kê'}</span>
+              </button>
+            )}
+
             {/* Mark All Present Button */}
-            <button
-              onClick={handleMarkAllPresent}
-              className="flex-1 sm:flex-none px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-semibold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap"
-              title="Đánh dấu tất cả học sinh có mặt hôm nay"
-            >
-              <CheckCircle className="w-4 h-4 shrink-0" />
-              <span>Tất cả có mặt</span>
-            </button>
+            {!(showAnalyticsReport && enableAttendanceAnalytics) && (
+              <button
+                onClick={handleMarkAllPresent}
+                className="flex-1 sm:flex-none px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-semibold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap"
+                title="Đánh dấu tất cả học sinh có mặt hôm nay"
+              >
+                <CheckCircle className="w-4 h-4 shrink-0" />
+                <span>Tất cả có mặt</span>
+              </button>
+            )}
 
             {/* Export Excel Button */}
             <button
@@ -825,6 +851,20 @@ export default function TeacherAttendance({
           </div>
         </div>
       </div>
+
+      {showAnalyticsReport && enableAttendanceAnalytics ? (
+        <AttendanceAnalyticsReport
+          students={students}
+          allStudents={allStudents}
+          classes={classes}
+          classId={classId}
+          className={className}
+          role={role}
+          attendanceDate={attendanceDate}
+          onClose={() => setShowAnalyticsReport(false)}
+        />
+      ) : (
+        <>
 
       {/* MOBILE-ONLY: Compact Progress & Summary Strip (< md) */}
       <div className="md:hidden bg-white rounded-2xl border border-slate-200 p-3 mb-3 shadow-2xs space-y-2.5">
@@ -1416,6 +1456,8 @@ export default function TeacherAttendance({
           </table>
         </div>
       </div>
+      </>
+      )}
 
       {/* Modal Xuất Excel theo tùy chọn Ngày / Tuần / Tháng */}
       {showExportModal && (

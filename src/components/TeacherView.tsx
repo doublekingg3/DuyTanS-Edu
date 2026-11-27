@@ -579,6 +579,7 @@ export default function TeacherView({
               classId={selectedClassId}
               className={allowedClasses.find(c => c.id === selectedClassId)?.name || ''}
               onEditStudent={onEditStudent}
+              enableAttendanceAnalytics={Boolean(settings?.enableAttendanceAnalytics)}
             />
           )}
 
@@ -597,6 +598,7 @@ export default function TeacherView({
               role={role}
               user={user}
               students={filteredStudents}
+              allStudents={students}
               classId={selectedClassId}
               classes={classes}
               onAddComment={onAddComment}

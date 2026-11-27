@@ -1,5 +1,5 @@
 import React, { useState, useRef, useMemo } from 'react';
-import { Student, SchoolClass, SchoolYear } from '../data';
+import { Student, SchoolClass, SchoolYear, sortClasses, UserAccount } from '../data';
 import { 
   Search, 
   Plus, 
@@ -20,19 +20,26 @@ import {
   CheckCircle,
   Save,
   Shield,
-  Camera
+  Camera,
+  ArrowRightLeft,
+  Info
 } from 'lucide-react';
 import { useAlert } from '../contexts/AlertContext';
 import { v4 as uuidv4 } from 'uuid';
 import { db, uploadImageToStorage } from '../lib/firebase';
 import { doc, writeBatch, deleteDoc, setDoc } from 'firebase/firestore';
 import { canUserEdit } from '../lib/permissions';
-import { UserAccount } from '../data';
+
+const extractGradeLevel = (name: string = ''): string | null => {
+  const match = name.trim().match(/\d+/);
+  return match ? match[0] : null;
+};
 
 export default function TeacherStudents({ 
   role,
   user,
-  students, 
+  students,
+  allStudents,
   classId,
   onAddComment, 
   onSendNotification,
@@ -46,6 +53,7 @@ export default function TeacherStudents({
   role?: string,
   user?: UserAccount,
   students: Student[],
+  allStudents?: Student[],
   classId: string,
   onAddComment: (studentId: string, text: string) => void,
   onSendNotification: (studentId: string, title: string, message: string) => void,
@@ -66,13 +74,35 @@ export default function TeacherStudents({
   // Chỉ GVCN của lớp (hoặc Admin) mới có quyền chỉnh sửa, thêm, xóa danh sách lớp.
   // GV bộ môn hoặc GV dạy tiết 1 không phải chủ nhiệm lớp này chỉ có quyền XEM (view only).
   const canEdit = isHomeroom && canUserEdit(user, role, 'students');
+  const canTransferClass = (isHomeroom || role === 'staff') && canUserEdit(user, role, 'students');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
   
   // Modal states
   const [selectedStudentForDetails, setSelectedStudentForDetails] = useState<Student | null>(null);
   const [isEditingInModal, setIsEditingInModal] = useState(false);
+  const [isTransferringInModal, setIsTransferringInModal] = useState(false);
+  const [targetTransferClassId, setTargetTransferClassId] = useState('');
+  const [isTransferSaving, setIsTransferSaving] = useState(false);
   const [editFormData, setEditFormData] = useState<Partial<Student>>({});
+
+  // Danh sách các lớp khác cùng khối (và cùng năm học) để chuyển lớp
+  const currentGradeLevel = useMemo(() => extractGradeLevel(currentClass?.name || ''), [currentClass]);
+
+  const sameGradeClasses = useMemo(() => {
+    const filtered = classes.filter(c => {
+      if (c.isDeleted) return false;
+      if (c.id === classId) return false;
+      if (currentClass?.schoolYearId && c.schoolYearId && c.schoolYearId !== currentClass.schoolYearId) {
+        return false;
+      }
+      if (currentGradeLevel) {
+        return extractGradeLevel(c.name) === currentGradeLevel;
+      }
+      return true;
+    });
+    return sortClasses(filtered);
+  }, [classes, classId, currentClass, currentGradeLevel]);
   
   const [showAddStudentModal, setShowAddStudentModal] = useState(false);
   const [newStudentForm, setNewStudentForm] = useState({
@@ -233,6 +263,85 @@ export default function TeacherStudents({
     setSelectedStudentForDetails(student);
     setEditFormData({ ...student });
     setIsEditingInModal(false);
+    setIsTransferringInModal(false);
+    setTargetTransferClassId(sameGradeClasses[0]?.id || '');
+  };
+
+  // Mở chế độ Chuyển lớp ngay cho 1 học sinh
+  const handleOpenTransferMode = (student: Student) => {
+    setSelectedStudentForDetails(student);
+    setEditFormData({ ...student });
+    setIsEditingInModal(false);
+    setIsTransferringInModal(true);
+    setTargetTransferClassId(sameGradeClasses[0]?.id || '');
+  };
+
+  // Tính nhanh thống kê lịch sử điểm danh của học sinh đang chọn
+  const selectedStudentAttendanceSummary = useMemo(() => {
+    if (!selectedStudentForDetails?.attendanceRecords) {
+      return { total: 0, present: 0, absent: 0, late: 0, leaveEarly: 0 };
+    }
+    let total = 0, present = 0, absent = 0, late = 0, leaveEarly = 0;
+    Object.values(selectedStudentForDetails.attendanceRecords).forEach(rec => {
+      if (!rec?.status) return;
+      total++;
+      if (rec.status === 'present') present++;
+      else if (rec.status === 'absent') absent++;
+      else if (rec.status === 'late') late++;
+      else if (rec.status === 'leave_early') leaveEarly++;
+    });
+    return { total, present, absent, late, leaveEarly };
+  }, [selectedStudentForDetails]);
+
+  // Thực hiện chuyển lớp (giữ nguyên 100% lịch sử nghỉ học, đi trễ, về sớm, điểm số...)
+  const handleConfirmTransferClass = async () => {
+    if (!selectedStudentForDetails) return;
+    if (!targetTransferClassId) {
+      showAlert('Vui lòng chọn lớp muốn chuyển đến.', 'error');
+      return;
+    }
+
+    const targetClass = sameGradeClasses.find(c => c.id === targetTransferClassId);
+    if (!targetClass) {
+      showAlert('Lớp đích không hợp lệ hoặc không cùng khối lớp.', 'error');
+      return;
+    }
+
+    const confirmed = await showConfirm(
+      `Xác nhận chuyển học sinh "${selectedStudentForDetails.fullName}" từ lớp ${currentClass?.name || ''} sang lớp ${targetClass.name}? Toàn bộ lịch sử điểm danh (nghỉ học, đi trễ, về sớm) và dữ liệu học tập sẽ được tự động dời sang lớp mới.`
+    );
+    if (!confirmed) return;
+
+    setIsTransferSaving(true);
+    try {
+      const targetClassStudents = (allStudents || []).filter(
+        s => !s.isDeleted && s.classId === targetClass.id
+      );
+      const nextStt = targetClassStudents.length > 0
+        ? Math.max(...targetClassStudents.map(s => s.stt || 0)) + 1
+        : 1;
+
+      const updatedStudent: Student = {
+        ...selectedStudentForDetails,
+        classId: targetClass.id,
+        stt: nextStt
+      };
+
+      await setDoc(doc(db, 'students', updatedStudent.id), updatedStudent, { merge: true });
+      onEditStudent(updatedStudent);
+      setSelectedStudentIds(prev => prev.filter(id => id !== updatedStudent.id));
+      setSelectedStudentForDetails(null);
+      setIsTransferringInModal(false);
+      showAlert(
+        `Đã chuyển học sinh "${updatedStudent.fullName}" sang lớp ${targetClass.name} (STT: ${nextStt}) kèm toàn bộ lịch sử điểm danh!`,
+        'success'
+      );
+    } catch (err) {
+      console.error('Lỗi chuyển lớp:', err);
+      showAlert('Có lỗi xảy ra khi chuyển lớp. Vui lòng thử lại.', 'error');
+    } finally {
+      setIsTransferSaving(false);
+    }
   };
 
   // Save changes in Details Modal
@@ -807,15 +916,24 @@ export default function TeacherStudents({
                         <div className="flex items-center justify-center gap-1">
                           <button
                             onClick={() => handleOpenDetails(student)}
-                            className="p-1.5 text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors shadow-2xs border border-teal-200/60 flex items-center justify-center"
+                            className="p-1.5 text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors shadow-2xs border border-teal-200/60 flex items-center justify-center cursor-pointer"
                             title="Bấm để xem đầy đủ hồ sơ học sinh"
                           >
                             <Eye className="w-4 h-4 text-teal-600" />
                           </button>
+                          {canTransferClass && (
+                            <button
+                              onClick={() => handleOpenTransferMode(student)}
+                              className="p-1.5 text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors hidden sm:flex items-center justify-center border border-indigo-200/60 cursor-pointer"
+                              title="Chuyển lớp (cùng khối)"
+                            >
+                              <ArrowRightLeft className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           {canEdit && (
                             <button
                               onClick={() => handleDeleteSingle(student.id, student.fullName)}
-                              className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors hidden sm:block opacity-0 group-hover:opacity-100"
+                              className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors hidden sm:block opacity-0 group-hover:opacity-100 cursor-pointer"
                               title="Xóa học sinh"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -868,12 +986,27 @@ export default function TeacherStudents({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                {!isEditingInModal ? (
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {canTransferClass && !isTransferringInModal && (
+                  <button
+                    onClick={() => {
+                      setIsEditingInModal(false);
+                      setIsTransferringInModal(true);
+                      setTargetTransferClassId(sameGradeClasses[0]?.id || '');
+                    }}
+                    className="px-3 py-1.5 bg-amber-400/95 hover:bg-amber-400 text-slate-900 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+                    title="Chuyển học sinh sang lớp khác cùng khối"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    <span>Chuyển lớp</span>
+                  </button>
+                )}
+
+                {!isEditingInModal && !isTransferringInModal ? (
                   canEdit && (
                     <button
                       onClick={() => setIsEditingInModal(true)}
-                      className="px-3 py-1.5 bg-white/20 hover:bg-white/30 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                      className="px-3 py-1.5 bg-white/20 hover:bg-white/30 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                       title="Chỉnh sửa thông tin"
                     >
                       <Edit className="w-3.5 h-3.5" />
@@ -882,15 +1015,18 @@ export default function TeacherStudents({
                   )
                 ) : (
                   <button
-                    onClick={() => setIsEditingInModal(false)}
-                    className="px-3 py-1.5 bg-white/20 hover:bg-white/30 text-white rounded-xl text-xs font-semibold transition-colors"
+                    onClick={() => {
+                      setIsEditingInModal(false);
+                      setIsTransferringInModal(false);
+                    }}
+                    className="px-3 py-1.5 bg-white/20 hover:bg-white/30 text-white rounded-xl text-xs font-semibold transition-colors cursor-pointer"
                   >
                     Xem thông tin
                   </button>
                 )}
                 <button 
                   onClick={() => setSelectedStudentForDetails(null)} 
-                  className="p-1.5 text-white/80 hover:text-white hover:bg-white/20 rounded-full transition-colors"
+                  className="p-1.5 text-white/80 hover:text-white hover:bg-white/20 rounded-full transition-colors cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -899,7 +1035,87 @@ export default function TeacherStudents({
 
             {/* Modal Body */}
             <div className="p-6 max-h-[75vh] overflow-y-auto space-y-6">
-              {!isEditingInModal ? (
+              {isTransferringInModal ? (
+                /* TRANSFER CLASS MODE */
+                <div className="space-y-4">
+                  <div className="text-xs font-bold text-indigo-800 uppercase tracking-wider flex items-center gap-2 border-b border-indigo-100 pb-2">
+                    <ArrowRightLeft className="w-4 h-4 text-indigo-600" />
+                    <span>Chuyển lớp cho học sinh (Cùng khối {currentGradeLevel ? `Khối ${currentGradeLevel}` : ''})</span>
+                  </div>
+
+                  {/* Thông tin lớp hiện tại & Học sinh */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                    <div>
+                      <span className="text-[11px] font-bold text-slate-400 uppercase block mb-0.5">Học sinh</span>
+                      <div className="font-bold text-slate-800 text-sm">{selectedStudentForDetails.fullName}</div>
+                      <div className="text-xs text-slate-500 font-mono">Mã HS: {selectedStudentForDetails.code}</div>
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-bold text-slate-400 uppercase block mb-0.5">Lớp hiện tại</span>
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-100 text-teal-800 font-bold text-sm">
+                        <span>Lớp {currentClass?.name || ''}</span>
+                        {currentGradeLevel && (
+                          <span className="text-[11px] font-semibold bg-white/80 px-1.5 py-0.2 rounded text-teal-700">
+                            Khối {currentGradeLevel}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Chọn lớp đích cùng khối */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Chọn lớp muốn chuyển đến (Chỉ hiển thị các lớp cùng {currentGradeLevel ? `Khối ${currentGradeLevel}` : 'khối'}) *
+                    </label>
+                    {sameGradeClasses.length === 0 ? (
+                      <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium">
+                        Hiện chưa có lớp nào khác thuộc {currentGradeLevel ? `Khối ${currentGradeLevel}` : 'cùng khối'} trong năm học này để chuyển đến. Vui lòng kiểm tra mục Quản lý Lớp học.
+                      </div>
+                    ) : (
+                      <select
+                        value={targetTransferClassId}
+                        onChange={(e) => setTargetTransferClassId(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-white border-2 border-indigo-200 rounded-xl text-sm font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 cursor-pointer"
+                      >
+                        {sameGradeClasses.map(c => {
+                          const targetCount = (allStudents || []).filter(s => !s.isDeleted && s.classId === c.id).length;
+                          return (
+                            <option key={c.id} value={c.id}>
+                              Lớp {c.name}{c.homeroomTeacher ? ` — GVCN: ${c.homeroomTeacher}` : ''}{allStudents ? ` (${targetCount} HS)` : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    )}
+                  </div>
+
+                  {/* Xác nhận bảo toàn lịch sử điểm danh */}
+                  <div className="p-4 rounded-2xl bg-emerald-50/80 border border-emerald-200 space-y-2">
+                    <div className="flex items-start gap-2 text-emerald-900 text-xs font-bold">
+                      <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <span>Bảo toàn 100% lịch sử điểm danh & dữ liệu học tập khi chuyển lớp</span>
+                    </div>
+                    <p className="text-xs text-emerald-800/90 leading-relaxed pl-6">
+                      Toàn bộ lịch sử <strong>nghỉ học (có phép/không phép), đi trễ, về sớm, có mặt</strong>, điểm số và nhận xét của học sinh sẽ được tự động dời nguyên vẹn sang lớp mới.
+                    </p>
+                    <div className="pl-6 flex flex-wrap gap-1.5 pt-1">
+                      <span className="px-2 py-0.5 rounded-lg bg-white border border-emerald-200 text-[11px] font-bold text-slate-700">
+                        Tổng ngày đã ĐD: {selectedStudentAttendanceSummary.total}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-lg bg-white border border-rose-200 text-[11px] font-bold text-rose-700">
+                        Nghỉ học: {selectedStudentAttendanceSummary.absent}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-lg bg-white border border-amber-200 text-[11px] font-bold text-amber-700">
+                        Đi trễ: {selectedStudentAttendanceSummary.late}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-lg bg-white border border-indigo-200 text-[11px] font-bold text-indigo-700">
+                        Về sớm: {selectedStudentAttendanceSummary.leaveEarly}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ) : !isEditingInModal ? (
                 /* VIEW MODE: Displays full details exactly matching Hình 2.jpg */
                 <div className="space-y-4">
                   <div className="text-xs font-bold text-teal-800 uppercase tracking-wider flex items-center gap-2 border-b border-teal-100 pb-2">
@@ -1231,10 +1447,10 @@ export default function TeacherStudents({
             {/* Modal Footer */}
             <div className="px-6 py-4 border-t border-slate-100 bg-slate-50 flex justify-between items-center">
               <div>
-                {canEdit && !isEditingInModal && (
+                {canEdit && !isEditingInModal && !isTransferringInModal && (
                   <button
                     onClick={() => handleDeleteSingle(selectedStudentForDetails.id, selectedStudentForDetails.fullName)}
-                    className="text-red-600 hover:text-red-700 text-xs font-medium flex items-center gap-1 transition-colors"
+                    className="text-red-600 hover:text-red-700 text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Xóa học sinh này</span>
@@ -1242,17 +1458,35 @@ export default function TeacherStudents({
                 )}
               </div>
               <div className="flex gap-2.5">
-                {isEditingInModal ? (
+                {isTransferringInModal ? (
+                  <>
+                    <button 
+                      onClick={() => setIsTransferringInModal(false)}
+                      disabled={isTransferSaving}
+                      className="px-4 py-2 bg-white border border-slate-200 text-slate-700 text-sm font-medium rounded-xl hover:bg-slate-50 transition-colors cursor-pointer"
+                    >
+                      Quay lại
+                    </button>
+                    <button 
+                      onClick={handleConfirmTransferClass}
+                      disabled={sameGradeClasses.length === 0 || !targetTransferClassId || isTransferSaving}
+                      className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm font-bold rounded-xl transition-colors shadow-sm flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowRightLeft className="w-4 h-4" />
+                      <span>{isTransferSaving ? 'Đang chuyển lớp...' : 'Xác nhận chuyển lớp'}</span>
+                    </button>
+                  </>
+                ) : isEditingInModal ? (
                   <>
                     <button 
                       onClick={() => setIsEditingInModal(false)}
-                      className="px-4 py-2 bg-white border border-slate-200 text-slate-700 text-sm font-medium rounded-xl hover:bg-slate-50 transition-colors"
+                      className="px-4 py-2 bg-white border border-slate-200 text-slate-700 text-sm font-medium rounded-xl hover:bg-slate-50 transition-colors cursor-pointer"
                     >
                       Hủy
                     </button>
                     <button 
                       onClick={handleSaveModalEdit}
-                      className="px-5 py-2 bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium rounded-xl transition-colors shadow-sm flex items-center gap-1.5"
+                      className="px-5 py-2 bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium rounded-xl transition-colors shadow-sm flex items-center gap-1.5 cursor-pointer"
                     >
                       <Save className="w-4 h-4" />
                       <span>Lưu lên Firebase</span>
@@ -1261,7 +1495,7 @@ export default function TeacherStudents({
                 ) : (
                   <button 
                     onClick={() => setSelectedStudentForDetails(null)}
-                    className="px-5 py-2 bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium rounded-xl transition-colors"
+                    className="px-5 py-2 bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium rounded-xl transition-colors cursor-pointer"
                   >
                     Đóng
                   </button>

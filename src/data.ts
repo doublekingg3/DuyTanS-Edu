@@ -8,6 +8,7 @@ export interface AppSettings {
   loginBackground: string;
   appName: string;
   disablePortal?: boolean;
+  enableAttendanceAnalytics?: boolean;
   specialSubjects?: string;
 }
 
@@ -20,6 +21,7 @@ export const defaultSettings: AppSettings = {
   loginBackground: "",
   appName: "Trường Phổ Thông Duy Tân",
   disablePortal: false,
+  enableAttendanceAnalytics: false,
   specialSubjects: "Math, Tiếng Anh"
 };
 

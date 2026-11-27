@@ -116,7 +116,9 @@ export default function AdminView({
         loginLogo: appSettings.loginLogo || '',
         portalBackground: appSettings.portalBackground || '',
         loginBackground: appSettings.loginBackground || '',
-        disablePortal: !!appSettings.disablePortal
+        disablePortal: !!appSettings.disablePortal,
+        enableAttendanceAnalytics: !!appSettings.enableAttendanceAnalytics,
+        specialSubjects: appSettings.specialSubjects ?? defaultSettings.specialSubjects
       };
 
       // 1. Sync to current active Firebase Firestore
@@ -2344,7 +2346,7 @@ export default function AdminView({
                       <h3 className="font-semibold text-slate-800 text-sm">Tắt trang Portal (Vào thẳng trang đăng nhập)</h3>
                       <p className="text-xs text-slate-600 mt-0.5">Khi bật tính năng này, hệ thống sẽ bỏ qua trang Portal giới thiệu và đi thẳng vào giao diện đăng nhập.</p>
                     </div>
-                    <label className="relative inline-flex items-center cursor-pointer">
+                    <label className="relative inline-flex items-center cursor-pointer shrink-0 ml-3">
                       <input 
                         type="checkbox" 
                         className="sr-only peer"
@@ -2352,6 +2354,34 @@ export default function AdminView({
                         onChange={(e) => setAppSettings({ ...appSettings, disablePortal: e.target.checked })}
                       />
                       <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-teal-200 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#0f766e]"></div>
+                    </label>
+                  </div>
+
+                  {/* Bật / Tắt nút Báo cáo thống kê & Cảnh báo sớm trong Điểm danh */}
+                  <div className="col-span-1 md:col-span-2 bg-indigo-50/70 p-4 rounded-xl flex items-center justify-between border border-indigo-200/80">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h3 className="font-semibold text-slate-800 text-sm">Bật Báo cáo thống kê & Cảnh báo sớm (Điểm danh)</h3>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          appSettings.enableAttendanceAnalytics
+                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                            : 'bg-slate-200 text-slate-600'
+                        }`}>
+                          {appSettings.enableAttendanceAnalytics ? 'Đang bật' : 'Đang ẩn'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        Khi bật tính năng này, nút "Báo cáo thống kê" (thống kê học sinh vắng tuần/tháng & đánh giá AI) sẽ hiển thị trong mục Điểm danh của Giáo viên và BGH. Tắt để tạm ẩn tính năng này.
+                      </p>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer shrink-0 ml-3">
+                      <input 
+                        type="checkbox" 
+                        className="sr-only peer"
+                        checked={appSettings.enableAttendanceAnalytics || false}
+                        onChange={(e) => setAppSettings({ ...appSettings, enableAttendanceAnalytics: e.target.checked })}
+                      />
+                      <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-indigo-200 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
                     </label>
                   </div>
 
