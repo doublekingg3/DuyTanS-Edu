@@ -74,7 +74,9 @@ export default function TeacherStudents({
   // Chỉ GVCN của lớp (hoặc Admin) mới có quyền chỉnh sửa, thêm, xóa danh sách lớp.
   // GV bộ môn hoặc GV dạy tiết 1 không phải chủ nhiệm lớp này chỉ có quyền XEM (view only).
   const canEdit = isHomeroom && canUserEdit(user, role, 'students');
-  const canTransferClass = (isHomeroom || role === 'staff') && canUserEdit(user, role, 'students');
+  // Chỉ tài khoản phân quyền BGH / Admin (không bị khóa chỉnh sửa) mới thấy và thao tác nút Chuyển lớp
+  const isAdminOrBGH = role === 'admin' || user?.role === 'admin';
+  const canTransferClass = isAdminOrBGH && canUserEdit(user, role, 'students');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
   
@@ -269,6 +271,7 @@ export default function TeacherStudents({
 
   // Mở chế độ Chuyển lớp ngay cho 1 học sinh
   const handleOpenTransferMode = (student: Student) => {
+    if (!canTransferClass) return;
     setSelectedStudentForDetails(student);
     setEditFormData({ ...student });
     setIsEditingInModal(false);
@@ -295,7 +298,7 @@ export default function TeacherStudents({
 
   // Thực hiện chuyển lớp (giữ nguyên 100% lịch sử nghỉ học, đi trễ, về sớm, điểm số...)
   const handleConfirmTransferClass = async () => {
-    if (!selectedStudentForDetails) return;
+    if (!canTransferClass || !selectedStudentForDetails) return;
     if (!targetTransferClassId) {
       showAlert('Vui lòng chọn lớp muốn chuyển đến.', 'error');
       return;

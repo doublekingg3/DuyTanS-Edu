@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
-import { Student, SchoolClass } from '../data';
+import { Student, SchoolClass, AttendanceHoliday } from '../data';
+import { isAttendanceDayBlocked } from '../lib/attendanceScheduleUtils';
 import {
   BarChart3,
   AlertTriangle,
@@ -31,6 +32,7 @@ interface AttendanceAnalyticsReportProps {
   className?: string;
   role?: string;
   attendanceDate: string;
+  holidays?: AttendanceHoliday[];
   onClose: () => void;
 }
 
@@ -108,6 +110,7 @@ export default function AttendanceAnalyticsReport({
   className = '',
   role,
   attendanceDate,
+  holidays = [],
   onClose
 }: AttendanceAnalyticsReportProps) {
   const [periodMode, setPeriodMode] = useState<'week' | 'month'>('month');
@@ -168,7 +171,7 @@ export default function AttendanceAnalyticsReport({
       const sClassName = classMap.get(student.classId) || className || 'Lớp';
       const records = student.attendanceRecords || {};
 
-      const todayRec = records[dateRanges.today];
+      const todayRec = isAttendanceDayBlocked(dateRanges.today, holidays) ? undefined : records[dateRanges.today];
       const todayStatus = todayRec?.status || 'unmarked';
 
       let weekPresent = 0;
@@ -188,6 +191,7 @@ export default function AttendanceAnalyticsReport({
 
       Object.entries(records).forEach(([dStr, rec]) => {
         if (!rec || !rec.status) return;
+        if (isAttendanceDayBlocked(dStr, holidays)) return;
         const [ry, rm, rd] = dStr.split('-');
         const dateVN = `${rd}/${rm}`;
 
@@ -371,7 +375,7 @@ export default function AttendanceAnalyticsReport({
         aiActionSuggestion
       };
     });
-  }, [targetStudents, classMap, className, dateRanges, periodMode]);
+  }, [targetStudents, classMap, className, dateRanges, periodMode, holidays]);
 
   // Tổng hợp bảng nhỏ phía trên: Sĩ số, Điểm danh Ngày, Tuần, Tháng, Bạn nào vắng nhiều nhất
   const overviewSummary = useMemo(() => {

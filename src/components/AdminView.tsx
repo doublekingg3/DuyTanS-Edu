@@ -118,7 +118,8 @@ export default function AdminView({
         loginBackground: appSettings.loginBackground || '',
         disablePortal: !!appSettings.disablePortal,
         enableAttendanceAnalytics: !!appSettings.enableAttendanceAnalytics,
-        specialSubjects: appSettings.specialSubjects ?? defaultSettings.specialSubjects
+        specialSubjects: appSettings.specialSubjects ?? defaultSettings.specialSubjects,
+        attendanceHolidays: appSettings.attendanceHolidays || []
       };
 
       // 1. Sync to current active Firebase Firestore

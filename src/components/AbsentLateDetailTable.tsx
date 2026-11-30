@@ -20,7 +20,8 @@ import {
   FileSpreadsheet,
   Calendar
 } from 'lucide-react';
-import { Student, SchoolClass } from '../data';
+import { Student, SchoolClass, AttendanceHoliday } from '../data';
+import { isAttendanceDayBlocked } from '../lib/attendanceScheduleUtils';
 import * as XLSX from 'xlsx';
 
 export interface AbsentLateRecord {
@@ -39,6 +40,7 @@ interface AbsentLateDetailTableProps {
   students: Student[];
   classes: SchoolClass[];
   selectedDate: string;
+  holidays?: AttendanceHoliday[];
   onDateChange?: (date: string) => void;
   onNavigateToAttendance?: (classId: string) => void;
   title?: string;
@@ -49,6 +51,7 @@ export default function AbsentLateDetailTable({
   students,
   classes,
   selectedDate,
+  holidays = [],
   onDateChange,
   onNavigateToAttendance,
   title,
@@ -111,6 +114,7 @@ export default function AbsentLateDetailTable({
 
   // Build the list of absent and late students for selectedDate
   const allRecords = useMemo<AbsentLateRecord[]>(() => {
+    if (isAttendanceDayBlocked(selectedDate, holidays)) return [];
     const list: AbsentLateRecord[] = [];
     const classMap = new Map<string, string>();
     classes.forEach(c => classMap.set(c.id, c.name));
@@ -181,7 +185,7 @@ export default function AbsentLateDetailTable({
     });
 
     return list;
-  }, [students, classes, selectedDate]);
+  }, [students, classes, selectedDate, holidays]);
 
   // Counts by category
   const stats = useMemo(() => {
@@ -281,7 +285,7 @@ export default function AbsentLateDetailTable({
       if (!s.attendanceRecords) return;
 
       Object.entries(s.attendanceRecords).forEach(([dateStr, record]) => {
-        if (dateStr >= start && dateStr <= end) {
+        if (dateStr >= start && dateStr <= end && !isAttendanceDayBlocked(dateStr, holidays)) {
           if (record && (record.status === 'absent' || record.status === 'late' || record.status === 'leave_early')) {
             const isAbsent = record.status === 'absent';
             const isLate = record.status === 'late' || record.status === 'leave_early';

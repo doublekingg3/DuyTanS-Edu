@@ -1,7 +1,9 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { Student, UserAccount, SchoolClass } from '../data';
+import React, { useState, useMemo } from 'react';
+import { Student, UserAccount, SchoolClass, AppSettings, AttendanceHoliday, defaultSettings } from '../data';
 import { 
   Calendar, 
+  CalendarOff,
+  CalendarCheck,
   Search, 
   CheckCircle, 
   XCircle, 
@@ -16,15 +18,23 @@ import {
   ChevronLeft,
   ChevronRight,
   RotateCcw,
-  Tag,
   Edit2,
   X,
-  Filter,
-  BarChart3
+  BarChart3,
+  ArrowRight
 } from 'lucide-react';
 import { useAlert } from '../contexts/AlertContext';
 import { canUserEdit } from '../lib/permissions';
 import AttendanceAnalyticsReport from './AttendanceAnalyticsReport';
+import AttendanceHolidayManagerModal from './AttendanceHolidayManagerModal';
+import CancelAttendanceModal from './CancelAttendanceModal';
+import {
+  getAttendanceDayInfo,
+  isAttendanceDayBlocked,
+  formatDateVN,
+  getDayNameVi,
+  deleteSingleStudentAttendanceInFirestore
+} from '../lib/attendanceScheduleUtils';
 
 interface TeacherAttendanceProps {
   role?: string;
@@ -36,6 +46,8 @@ interface TeacherAttendanceProps {
   className?: string;
   onEditStudent: (student: Student) => void;
   enableAttendanceAnalytics?: boolean;
+  settings?: AppSettings;
+  onUpdateSettings?: (newSettings: AppSettings) => Promise<void> | void;
 }
 
 const getLocalDateISO = (date: Date = new Date()) => {
@@ -60,11 +72,14 @@ export default function TeacherAttendance({
   classId,
   className = '',
   onEditStudent,
-  enableAttendanceAnalytics = false
+  enableAttendanceAnalytics = false,
+  settings,
+  onUpdateSettings
 }: TeacherAttendanceProps) {
   const { showAlert } = useAlert();
   const currentClass = classes?.find(c => c.id === classId);
   const canEditAttendance = canUserEdit(user, role, 'attendance');
+  const isAdminOrBGH = (role === 'admin' || user?.role === 'admin') && canEditAttendance;
   const isHomeroom = 
     canEditAttendance && (
       role === 'admin' || 
@@ -72,6 +87,11 @@ export default function TeacherAttendance({
       Boolean(currentClass && user?.fullName && currentClass.homeroomTeacher === user.fullName) ||
       user?.subjectClasses?.includes(classId)
     );
+
+  const holidays: AttendanceHoliday[] = useMemo(
+    () => settings?.attendanceHolidays || [],
+    [settings?.attendanceHolidays]
+  );
 
   const [attendanceDate, setAttendanceDate] = useState(() => getLocalDateISO());
   const [searchTerm, setSearchTerm] = useState('');
@@ -81,6 +101,10 @@ export default function TeacherAttendance({
 
   // Chế độ xem Báo cáo thống kê & Cảnh báo sớm (chỉ dành cho GV và BGH)
   const [showAnalyticsReport, setShowAnalyticsReport] = useState(false);
+
+  // Modal BGH: Quản lý Lịch nghỉ lễ & Học bù + Modal Huỷ điểm danh
+  const [showHolidayModal, setShowHolidayModal] = useState(false);
+  const [showCancelAttendanceModal, setShowCancelAttendanceModal] = useState(false);
 
   // Modal Xuất Excel theo Ngày / Tuần / Tháng
   const [showExportModal, setShowExportModal] = useState(false);
@@ -94,7 +118,18 @@ export default function TeacherAttendance({
     return [...students].sort((a, b) => (a.stt || 0) - (b.stt || 0));
   }, [students]);
 
-  // Thống kê điểm danh cho ngày được chọn
+  // Trạng thái ngày đang chọn (Nghỉ lễ / Học bù Thứ 7 / Cuối tuần thường / Ngày học bình thường)
+  const dayInfo = useMemo(
+    () => getAttendanceDayInfo(attendanceDate, holidays),
+    [attendanceDate, holidays]
+  );
+
+  // Đếm xem ngày đang xem có bản ghi điểm danh nào đang tồn tại không (hữu ích khi lỡ điểm danh nhầm vào ngày nghỉ lễ)
+  const rawMarkedCountOnDate = useMemo(() => {
+    return sortedStudents.filter(s => Boolean(s.attendanceRecords?.[attendanceDate]?.status)).length;
+  }, [sortedStudents, attendanceDate]);
+
+  // Thống kê điểm danh cho ngày được chọn (Nếu là ngày nghỉ lễ hoặc cuối tuần thường -> không tính vắng/điểm danh)
   const stats = useMemo(() => {
     let present = 0;
     let absent = 0;
@@ -104,26 +139,28 @@ export default function TeacherAttendance({
     let leaveEarly = 0;
     let unmarked = 0;
 
-    sortedStudents.forEach(s => {
-      const record = s.attendanceRecords?.[attendanceDate];
-      if (!record || !record.status) {
-        unmarked++;
-      } else if (record.status === 'present') {
-        present++;
-      } else if (record.status === 'absent') {
-        absent++;
-        const reason = record.reason?.toLowerCase() || '';
-        if (reason.includes('phép') || reason.includes('p') || reason.includes('om') || reason.includes('ốm')) {
-          absentWithPermission++;
-        } else {
-          absentNoPermission++;
+    if (!dayInfo.isBlocked) {
+      sortedStudents.forEach(s => {
+        const record = s.attendanceRecords?.[attendanceDate];
+        if (!record || !record.status) {
+          unmarked++;
+        } else if (record.status === 'present') {
+          present++;
+        } else if (record.status === 'absent') {
+          absent++;
+          const reason = record.reason?.toLowerCase() || '';
+          if (reason.includes('phép') || reason.includes('p') || reason.includes('om') || reason.includes('ốm')) {
+            absentWithPermission++;
+          } else {
+            absentNoPermission++;
+          }
+        } else if (record.status === 'late') {
+          late++;
+        } else if (record.status === 'leave_early') {
+          leaveEarly++;
         }
-      } else if (record.status === 'late') {
-        late++;
-      } else if (record.status === 'leave_early') {
-        leaveEarly++;
-      }
-    });
+      });
+    }
 
     const total = sortedStudents.length;
     const rate = total > 0 ? Math.round((present / total) * 100) : 0;
@@ -139,7 +176,7 @@ export default function TeacherAttendance({
       unmarked,
       rate
     };
-  }, [sortedStudents, attendanceDate]);
+  }, [sortedStudents, attendanceDate, dayInfo.isBlocked]);
 
   // Lọc học sinh
   const filteredStudents = useMemo(() => {
@@ -150,45 +187,35 @@ export default function TeacherAttendance({
       
       if (!matchSearch) return false;
 
-      const record = student.attendanceRecords?.[attendanceDate];
+      const record = dayInfo.isBlocked ? undefined : student.attendanceRecords?.[attendanceDate];
       const status = record?.status;
 
       if (statusFilter === 'all') return true;
       if (statusFilter === 'unmarked') return !status;
       return status === statusFilter;
     });
-  }, [sortedStudents, searchTerm, statusFilter, attendanceDate]);
+  }, [sortedStudents, searchTerm, statusFilter, attendanceDate, dayInfo.isBlocked]);
 
-  // Kiểm tra ngày đang chọn có phải ngày cuối tuần (Thứ 7 hoặc Chủ Nhật) không
-  const isWeekend = useMemo(() => {
-    const parts = attendanceDate.split('-');
-    const y = parseInt(parts[0], 10);
-    const m = parseInt(parts[1], 10);
-    const d = parseInt(parts[2], 10);
-    const dateObj = (!isNaN(y) && !isNaN(m) && !isNaN(d)) ? new Date(y, m - 1, d) : new Date(attendanceDate);
-    return dateObj.getDay() === 0 || dateObj.getDay() === 6;
-  }, [attendanceDate]);
-
-  // Tự động xóa điểm danh nếu rơi vào ngày cuối tuần (Thứ 7 / Chủ Nhật)
-  useEffect(() => {
-    if (isWeekend && sortedStudents.length > 0) {
-      sortedStudents.forEach(student => {
-        if (student.attendanceRecords?.[attendanceDate]) {
-          const newRecords = { ...student.attendanceRecords };
-          delete newRecords[attendanceDate];
-          onEditStudent({
-            ...student,
-            attendanceRecords: newRecords
-          });
-        }
-      });
+  // Lưu danh sách ngày nghỉ lễ & học bù lên Firebase qua onUpdateSettings
+  const handleSaveHolidays = async (nextHolidays: AttendanceHoliday[]) => {
+    if (!onUpdateSettings) {
+      throw new Error('Không tìm thấy hàm đồng bộ cấu hình hệ thống.');
     }
-  }, [isWeekend, attendanceDate, sortedStudents]);
+    const baseSettings: AppSettings = settings || defaultSettings;
+    await onUpdateSettings({
+      ...baseSettings,
+      attendanceHolidays: nextHolidays
+    });
+  };
 
   // Cập nhật trạng thái điểm danh
-  const handleStatusChange = (student: Student, newStatus: 'present' | 'absent' | 'late' | 'leave_early') => {
-    if (isWeekend) {
-      showAlert('Không thể điểm danh vào ngày cuối tuần (Thứ 7 & Chủ nhật).', 'error');
+  const handleStatusChange = async (student: Student, newStatus: 'present' | 'absent' | 'late' | 'leave_early') => {
+    if (dayInfo.isBlocked) {
+      if (dayInfo.isHoliday) {
+        showAlert(`Ngày ${formattedDisplayDate} là ngày nghỉ lễ (${dayInfo.holiday?.title || 'Nghỉ lễ'}) — Không điểm danh và không tính ngày vắng.`, 'info');
+      } else {
+        showAlert('Không thể điểm danh vào ngày cuối tuần (Thứ 7 & Chủ nhật), trừ ngày học bù được BGH mở.', 'error');
+      }
       return;
     }
 
@@ -201,15 +228,19 @@ export default function TeacherAttendance({
     const currentRecords = student.attendanceRecords || {};
     const existingForDate = currentRecords[attendanceDate];
     
-    // Bấm lần thứ 2 (khi đã có trạng thái này) -> Tắt điểm danh / Hủy đánh dấu
+    // Bấm lần thứ 2 (khi đã có trạng thái này) -> Tắt điểm danh / Hủy đánh dấu (xoá triệt để trên Firestore)
     if (existingForDate?.status === newStatus) {
-      const newRecords = { ...currentRecords };
-      delete newRecords[attendanceDate];
-      const updatedStudent: Student = {
-        ...student,
-        attendanceRecords: newRecords
-      };
-      onEditStudent(updatedStudent);
+      try {
+        await deleteSingleStudentAttendanceInFirestore(student.id, attendanceDate);
+      } catch (err) {
+        console.error('Lỗi xoá điểm danh 1 học sinh:', err);
+        const newRecords = { ...currentRecords };
+        delete newRecords[attendanceDate];
+        onEditStudent({
+          ...student,
+          attendanceRecords: newRecords
+        });
+      }
       return;
     }
 
@@ -230,6 +261,7 @@ export default function TeacherAttendance({
 
   // Cập nhật lý do
   const handleSaveReason = (student: Student, reason: string) => {
+    if (dayInfo.isBlocked) return;
     const currentRecords = student.attendanceRecords || {};
     const existingForDate = currentRecords[attendanceDate] || { status: 'absent', time: new Date().toLocaleTimeString('vi-VN') };
 
@@ -248,17 +280,18 @@ export default function TeacherAttendance({
     setEditingReasonStudentId(null);
   };
 
-  // Thay đổi ngày (lùi / tiến) - Tự động bỏ qua Thứ 7 và Chủ nhật
+  // Thay đổi ngày (lùi / tiến) - Tự động bỏ qua cuối tuần thường & ngày nghỉ lễ, nhưng DỪNG ở ngày Thứ 7 học bù!
   const changeDateByDays = (delta: number) => {
     const [y, m, d] = attendanceDate.split('-').map(Number);
     const date = new Date(y, m - 1, d);
+    const step = delta >= 0 ? 1 : -1;
 
-    // Tiến hoặc lùi 1 ngày
-    date.setDate(date.getDate() + (delta >= 0 ? 1 : -1));
+    date.setDate(date.getDate() + step);
 
-    // Nếu rơi vào Thứ 7 (getDay() === 6) hoặc Chủ nhật (getDay() === 0) -> Nhảy tiếp
-    while (date.getDay() === 0 || date.getDay() === 6) {
-      date.setDate(date.getDate() + (delta >= 0 ? 1 : -1));
+    let guard = 0;
+    while (isAttendanceDayBlocked(getLocalDateISO(date), holidays) && guard < 60) {
+      date.setDate(date.getDate() + step);
+      guard++;
     }
 
     setAttendanceDate(getLocalDateISO(date));
@@ -266,35 +299,78 @@ export default function TeacherAttendance({
 
   const handleSetToday = () => {
     const date = new Date();
-    // Nếu hôm nay là Thứ 7 hoặc Chủ nhật, tự chuyển về Thứ 6 gần nhất
-    if (date.getDay() === 6) {
+    // Nếu hôm nay là ngày học bù (kể cả Thứ 7) -> giữ nguyên hôm nay!
+    // Nếu hôm nay là cuối tuần thường -> lùi về ngày học gần nhất
+    let guard = 0;
+    while (
+      getAttendanceDayInfo(getLocalDateISO(date), holidays).isWeekend &&
+      !getAttendanceDayInfo(getLocalDateISO(date), holidays).isMakeupDay &&
+      guard < 7
+    ) {
       date.setDate(date.getDate() - 1);
-    } else if (date.getDay() === 0) {
-      date.setDate(date.getDate() - 2);
+      guard++;
     }
     setAttendanceDate(getLocalDateISO(date));
   };
 
   const handleDateSelect = (selectedDateStr: string) => {
     if (!selectedDateStr) return;
-    const [y, m, d] = selectedDateStr.split('-').map(Number);
-    const date = new Date(y, m - 1, d);
+    const info = getAttendanceDayInfo(selectedDateStr, holidays);
 
-    if (date.getDay() === 6) { // Thứ 7
-      date.setDate(date.getDate() - 1);
-      showAlert('Điểm danh chỉ thực hiện từ Thứ 2 đến Thứ 6. Đã tự động chuyển về Thứ 6.', 'info');
-    } else if (date.getDay() === 0) { // Chủ nhật
-      date.setDate(date.getDate() - 2);
-      showAlert('Điểm danh chỉ thực hiện từ Thứ 2 đến Thứ 6. Đã tự động chuyển về Thứ 6.', 'info');
+    if (info.isMakeupDay) {
+      setAttendanceDate(selectedDateStr);
+      showAlert(
+        `Ngày ${formatDateVN(selectedDateStr)} (${info.dayNameVi}) là NGÀY HỌC BÙ cho "${info.makeupForHoliday?.title || 'lịch nghỉ'}" — Đã mở điểm danh!`,
+        'success'
+      );
+      return;
     }
 
-    setAttendanceDate(getLocalDateISO(date));
+    if (info.isHoliday) {
+      setAttendanceDate(selectedDateStr);
+      showAlert(
+        `Ngày ${formatDateVN(selectedDateStr)} thuộc lịch nghỉ: "${info.holiday?.title}" — Không điểm danh và không tính ngày vắng.`,
+        'info'
+      );
+      return;
+    }
+
+    if (info.isWeekend) {
+      // BGH vẫn có thể xem ngày cuối tuần để kiểm tra/huỷ nếu lỡ điểm danh nhầm; giáo viên tự chuyển về Thứ 6
+      if (isAdminOrBGH) {
+        setAttendanceDate(selectedDateStr);
+        showAlert(
+          `${info.dayNameVi} (${formatDateVN(selectedDateStr)}) là cuối tuần (chưa cài lịch học bù) — Đang khóa điểm danh.`,
+          'info'
+        );
+      } else {
+        const [y, m, d] = selectedDateStr.split('-').map(Number);
+        const date = new Date(y, m - 1, d);
+        if (date.getDay() === 6) date.setDate(date.getDate() - 1);
+        else if (date.getDay() === 0) date.setDate(date.getDate() - 2);
+        showAlert('Điểm danh chỉ thực hiện từ Thứ 2 đến Thứ 6 (trừ ngày Thứ 7 học bù do BGH mở). Đã tự động chuyển về Thứ 6.', 'info');
+        setAttendanceDate(getLocalDateISO(date));
+      }
+      return;
+    }
+
+    setAttendanceDate(selectedDateStr);
   };
 
   const isToday = attendanceDate === getLocalDateISO();
 
   // Điểm danh nhanh: Đánh dấu tất cả có mặt
   const handleMarkAllPresent = () => {
+    if (dayInfo.isBlocked) {
+      showAlert(
+        dayInfo.isHoliday
+          ? `Ngày ${formattedDisplayDate} là ngày nghỉ lễ (${dayInfo.holiday?.title}) — Không thể điểm danh.`
+          : 'Không thể điểm danh vào ngày cuối tuần (trừ ngày học bù do BGH mở).',
+        'error'
+      );
+      return;
+    }
+
     if (sortedStudents.length === 0) {
       showAlert('Lớp chưa có học sinh để điểm danh', 'error');
       return;
@@ -422,6 +498,7 @@ export default function TeacherAttendance({
       const records = s.attendanceRecords || {};
 
       if (start === end) {
+        if (isAttendanceDayBlocked(start, holidays)) return;
         const rec = records[start];
         const status = rec?.status || 'unmarked';
         const isAbsent = status === 'absent';
@@ -468,7 +545,7 @@ export default function TeacherAttendance({
         });
       } else {
         Object.entries(records).forEach(([dStr, rec]) => {
-          if (dStr >= start && dStr <= end && rec) {
+          if (dStr >= start && dStr <= end && rec && !isAttendanceDayBlocked(dStr, holidays)) {
             const isAbsent = rec.status === 'absent';
             const isLate = rec.status === 'late' || rec.status === 'leave_early';
 
@@ -525,7 +602,7 @@ export default function TeacherAttendance({
     });
 
     return list;
-  }, [exportStartDate, exportEndDate, exportTargetStudents, exportClassId, exportScope, classes, className]);
+  }, [exportStartDate, exportEndDate, exportTargetStudents, exportClassId, exportScope, classes, className, holidays]);
 
   const exportStats = useMemo(() => {
     let presentCount = 0;
@@ -644,7 +721,7 @@ export default function TeacherAttendance({
 
           if (s.attendanceRecords) {
             Object.entries(s.attendanceRecords).forEach(([dStr, rec]) => {
-              if (dStr >= start && dStr <= end && rec) {
+              if (dStr >= start && dStr <= end && rec && !isAttendanceDayBlocked(dStr, holidays)) {
                 if (rec.status === 'present') sPresent++;
                 else if (rec.status === 'absent') {
                   const rLower = (rec.reason || '').toLowerCase().trim();
@@ -810,6 +887,37 @@ export default function TeacherAttendance({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            {/* Nút BGH: Lên lịch nghỉ lễ & Học bù (Chỉ hiển thị cho BGH / Admin) */}
+            {isAdminOrBGH && (
+              <button
+                type="button"
+                onClick={() => setShowHolidayModal(true)}
+                className="flex-1 sm:flex-none px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap cursor-pointer"
+                title="BGH lên lịch ngày nghỉ lễ (Tết, lễ...) và xếp lịch học bù (mở điểm danh Thứ 7)"
+              >
+                <CalendarOff className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Lịch nghỉ lễ</span>
+                {holidays.length > 0 && (
+                  <span className="px-1.5 py-0.2 text-[10px] font-extrabold rounded-full bg-amber-600 text-white">
+                    {holidays.length}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {/* Nút BGH: Huỷ điểm danh nhầm (Chỉ hiển thị cho BGH / Admin) */}
+            {isAdminOrBGH && (
+              <button
+                type="button"
+                onClick={() => setShowCancelAttendanceModal(true)}
+                className="flex-1 sm:flex-none px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap cursor-pointer"
+                title="BGH huỷ dữ liệu điểm danh nhầm (theo lớp hoặc toàn trường)"
+              >
+                <RotateCcw className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>Huỷ điểm danh</span>
+              </button>
+            )}
+
             {/* Nút Báo cáo thống kê & Cảnh báo sớm (Chỉ hiển thị cho Giáo viên & BGH khi bật trong Cấu hình hệ thống) */}
             {enableAttendanceAnalytics && role !== 'parent' && (
               <button
@@ -828,10 +936,10 @@ export default function TeacherAttendance({
             )}
 
             {/* Mark All Present Button */}
-            {!(showAnalyticsReport && enableAttendanceAnalytics) && (
+            {!(showAnalyticsReport && enableAttendanceAnalytics) && !dayInfo.isBlocked && (
               <button
                 onClick={handleMarkAllPresent}
-                className="flex-1 sm:flex-none px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-semibold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap"
+                className="flex-1 sm:flex-none px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-semibold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap cursor-pointer"
                 title="Đánh dấu tất cả học sinh có mặt hôm nay"
               >
                 <CheckCircle className="w-4 h-4 shrink-0" />
@@ -852,6 +960,120 @@ export default function TeacherAttendance({
         </div>
       </div>
 
+      {/* Banner thông báo trạng thái Ngày nghỉ lễ / Ngày học bù (Thứ 7) / Cuối tuần */}
+      {!(showAnalyticsReport && enableAttendanceAnalytics) && dayInfo.isHoliday && (
+        <div className="mb-4 p-3.5 sm:p-4 rounded-2xl bg-amber-50 border border-amber-300/80 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+              <CalendarOff className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm sm:text-base font-bold text-amber-950">
+                  Lịch nghỉ: {dayInfo.holiday?.title}
+                </span>
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-200/80 text-amber-900">
+                  Không điểm danh • Không tính ngày vắng
+                </span>
+              </div>
+              <p className="text-xs text-amber-800 mt-0.5">
+                Thời gian nghỉ: <strong>{formatDateVN(dayInfo.holiday?.startDate)}</strong>
+                {dayInfo.holiday?.endDate && dayInfo.holiday.endDate !== dayInfo.holiday.startDate
+                  ? <> đến <strong>{formatDateVN(dayInfo.holiday.endDate)}</strong></>
+                  : null}
+                {dayInfo.holiday?.note ? ` • ${dayInfo.holiday.note}` : ''}
+              </p>
+              {dayInfo.holiday?.makeupDate && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800 bg-emerald-100/80 border border-emerald-200 px-2.5 py-0.5 rounded-lg">
+                    <CalendarCheck className="w-3.5 h-3.5 text-emerald-600" />
+                    Lịch học bù: {getDayNameVi(dayInfo.holiday.makeupDate)}, {formatDateVN(dayInfo.holiday.makeupDate)} (Mở điểm danh)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAttendanceDate(dayInfo.holiday!.makeupDate!)}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-teal-700 hover:text-teal-900 underline cursor-pointer"
+                  >
+                    <span>Sang ngày học bù</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+              {rawMarkedCountOnDate > 0 && isAdminOrBGH && (
+                <div className="mt-2 inline-flex flex-wrap items-center gap-2 text-xs text-rose-800 bg-rose-50 border border-rose-200 px-2.5 py-1 rounded-lg">
+                  <span className="font-semibold">
+                    Phát hiện {rawMarkedCountOnDate} HS trong lớp có dữ liệu điểm danh nhầm ngày này.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowCancelAttendanceModal(true)}
+                    className="font-bold text-rose-700 underline hover:text-rose-900 cursor-pointer"
+                  >
+                    Huỷ điểm danh ngay
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {isAdminOrBGH && (
+            <button
+              type="button"
+              onClick={() => setShowHolidayModal(true)}
+              className="px-3 py-1.5 bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 text-xs font-bold rounded-xl transition-colors shrink-0 self-start sm:self-center cursor-pointer"
+            >
+              Chỉnh sửa lịch nghỉ
+            </button>
+          )}
+        </div>
+      )}
+
+      {!(showAnalyticsReport && enableAttendanceAnalytics) && dayInfo.isMakeupDay && (
+        <div className="mb-4 p-3.5 sm:p-4 rounded-2xl bg-emerald-50 border border-emerald-300/80 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+              <CalendarCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm sm:text-base font-bold text-emerald-950">
+                  Ngày học bù ({dayInfo.dayNameVi}, {formattedDisplayDate}) — Đã mở điểm danh
+                </span>
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
+                  Học bù
+                </span>
+              </div>
+              <p className="text-xs text-emerald-800 mt-0.5">
+                Bù cho lịch nghỉ: <strong>{dayInfo.makeupForHoliday?.title}</strong> ({formatDateVN(dayInfo.makeupForHoliday?.startDate)}
+                {dayInfo.makeupForHoliday?.endDate && dayInfo.makeupForHoliday.endDate !== dayInfo.makeupForHoliday.startDate
+                  ? ` - ${formatDateVN(dayInfo.makeupForHoliday.endDate)}`
+                  : ''})
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!(showAnalyticsReport && enableAttendanceAnalytics) && dayInfo.isWeekend && dayInfo.isBlocked && !dayInfo.isHoliday && (
+        <div className="mb-4 p-3.5 rounded-2xl bg-slate-100 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 text-slate-600">
+            <CalendarOff className="w-4 h-4 text-slate-500 shrink-0" />
+            <span className="text-xs sm:text-sm font-semibold">
+              {dayInfo.dayNameVi} ({formattedDisplayDate}) là ngày cuối tuần — Không điểm danh (không tính ngày vắng).
+            </span>
+          </div>
+          {isAdminOrBGH && (
+            <button
+              type="button"
+              onClick={() => setShowHolidayModal(true)}
+              className="text-xs font-bold text-teal-700 hover:text-teal-900 underline self-start sm:self-center cursor-pointer"
+            >
+              Mở học bù ngày này?
+            </button>
+          )}
+        </div>
+      )}
+
       {showAnalyticsReport && enableAttendanceAnalytics ? (
         <AttendanceAnalyticsReport
           students={students}
@@ -861,6 +1083,7 @@ export default function TeacherAttendance({
           className={className}
           role={role}
           attendanceDate={attendanceDate}
+          holidays={holidays}
           onClose={() => setShowAnalyticsReport(false)}
         />
       ) : (
@@ -1134,9 +1357,15 @@ export default function TeacherAttendance({
                 </div>
 
                 {/* 4 Large Touch Buttons (Có mặt, Vắng, Trễ, Về sớm) */}
-                {isWeekend ? (
-                  <div className="p-2 bg-slate-100/90 text-slate-500 rounded-xl text-xs font-semibold text-center border border-slate-200/80 mb-2">
-                    Ngày cuối tuần (Thứ 7 & Chủ nhật) - Không điểm danh
+                {dayInfo.isBlocked ? (
+                  <div className={`p-2 rounded-xl text-xs font-semibold text-center border mb-2 ${
+                    dayInfo.isHoliday
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-slate-100/90 text-slate-500 border-slate-200/80'
+                  }`}>
+                    {dayInfo.isHoliday
+                      ? `Nghỉ lễ: ${dayInfo.holiday?.title || 'Ngày nghỉ'} - Không điểm danh`
+                      : 'Ngày cuối tuần (Thứ 7 & Chủ nhật) - Không điểm danh'}
                   </div>
                 ) : (
                   <div className="grid grid-cols-4 gap-1.5 mb-2">
@@ -1334,9 +1563,15 @@ export default function TeacherAttendance({
 
                       {/* Trạng thái điểm danh (Pill Buttons) */}
                       <td className="px-4 py-3.5">
-                        {isWeekend ? (
-                          <span className="text-xs font-semibold text-slate-400 bg-slate-100 px-3 py-1.5 rounded-xl border border-slate-200 inline-block">
-                            Cuối tuần (Thứ 7 & CN) - Không điểm danh
+                        {dayInfo.isBlocked ? (
+                          <span className={`text-xs font-semibold px-3 py-1.5 rounded-xl border inline-block ${
+                            dayInfo.isHoliday
+                              ? 'text-amber-800 bg-amber-50 border-amber-200'
+                              : 'text-slate-400 bg-slate-100 border-slate-200'
+                          }`}>
+                            {dayInfo.isHoliday
+                              ? `Nghỉ lễ (${dayInfo.holiday?.title || 'Nghỉ'}) - Không tính vắng`
+                              : 'Cuối tuần (Thứ 7 & CN) - Không điểm danh'}
                           </span>
                         ) : (
                           <div className="inline-flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
@@ -1700,6 +1935,33 @@ export default function TeacherAttendance({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal BGH: Quản lý Lịch nghỉ lễ & Học bù */}
+      {showHolidayModal && isAdminOrBGH && (
+        <AttendanceHolidayManagerModal
+          holidays={holidays}
+          allStudents={allStudents && allStudents.length > 0 ? allStudents : students}
+          currentUser={user}
+          defaultDate={attendanceDate}
+          onSaveHolidays={handleSaveHolidays}
+          onJumpToDate={(dStr) => setAttendanceDate(dStr)}
+          onClose={() => setShowHolidayModal(false)}
+        />
+      )}
+
+      {/* Modal BGH: Huỷ điểm danh nhầm */}
+      {showCancelAttendanceModal && isAdminOrBGH && (
+        <CancelAttendanceModal
+          currentDate={attendanceDate}
+          classId={classId}
+          className={className}
+          classes={classes}
+          students={students}
+          allStudents={allStudents && allStudents.length > 0 ? allStudents : students}
+          holidays={holidays}
+          onClose={() => setShowCancelAttendanceModal(false)}
+        />
       )}
     </div>
   );

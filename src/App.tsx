@@ -845,6 +845,7 @@ export default function App() {
             onEditStudent={handleEditStudent}
             onSelectStudent={handleSelectParentStudent}
             activities={activities}
+            holidays={settings.attendanceHolidays || []}
           />
         )}
       </main>

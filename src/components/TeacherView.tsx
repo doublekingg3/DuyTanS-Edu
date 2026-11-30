@@ -550,6 +550,7 @@ export default function TeacherView({
               onDeleteActivity={onDeleteActivity}
               canEditNews={role === 'admin'}
               currentUser={user}
+              holidays={settings?.attendanceHolidays || []}
             />
           )}
 
@@ -566,6 +567,7 @@ export default function TeacherView({
                 setActiveMenu('attendance');
               }}
               activities={activities}
+              holidays={settings?.attendanceHolidays || []}
             />
           )}
 
@@ -580,6 +582,8 @@ export default function TeacherView({
               className={allowedClasses.find(c => c.id === selectedClassId)?.name || ''}
               onEditStudent={onEditStudent}
               enableAttendanceAnalytics={Boolean(settings?.enableAttendanceAnalytics)}
+              settings={settings}
+              onUpdateSettings={onUpdateSettings}
             />
           )}
 

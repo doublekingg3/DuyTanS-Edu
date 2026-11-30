@@ -20,11 +20,12 @@ import {
   Edit2
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer, AreaChart, Area } from 'recharts';
-import { Student, SchoolClass, sortClasses, SchoolActivityNews } from '../data';
+import { Student, SchoolClass, sortClasses, SchoolActivityNews, AttendanceHoliday } from '../data';
 import AbsentLateDetailTable from './AbsentLateDetailTable';
 import AttendanceRateTable from './AttendanceRateTable';
 import SchoolNewsGallery from './SchoolNewsGallery';
 import { useLanguage } from '../contexts/LanguageContext';
+import { isAttendanceDayBlocked } from '../lib/attendanceScheduleUtils';
 
 interface TeacherDashboardProps {
   classId: string;
@@ -35,6 +36,7 @@ interface TeacherDashboardProps {
   onSelectClass?: (classId: string) => void;
   onNavigateToAttendance?: (classId?: string) => void;
   activities?: SchoolActivityNews[];
+  holidays?: AttendanceHoliday[];
 }
 
 interface ClassRow {
@@ -57,7 +59,8 @@ export default function TeacherDashboard({
   classes = [],
   onSelectClass,
   onNavigateToAttendance,
-  activities = []
+  activities = [],
+  holidays = []
 }: TeacherDashboardProps) {
   const { t, isEn } = useLanguage();
   const [selectedDate, setSelectedDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
@@ -83,32 +86,36 @@ export default function TeacherDashboard({
 
   // Today / Selected Date statistics for active selected class
   const classStatsForSelected = useMemo(() => {
+    const isBlocked = isAttendanceDayBlocked(selectedDate, holidays);
     let present = 0;
     let absent = 0;
     let late = 0;
     let notMarked = 0;
     let markedCount = 0;
     
-    students.forEach(s => {
-      const record = s.attendanceRecords?.[selectedDate];
-      if (record && record.status) {
-        markedCount++;
-        if (record.status === 'present') present++;
-        else if (record.status === 'absent') absent++;
-        else if (record.status === 'late' || record.status === 'leave_early') late++;
-      } else {
-        notMarked++;
-      }
-    });
+    if (!isBlocked) {
+      students.forEach(s => {
+        const record = s.attendanceRecords?.[selectedDate];
+        if (record && record.status) {
+          markedCount++;
+          if (record.status === 'present') present++;
+          else if (record.status === 'absent') absent++;
+          else if (record.status === 'late' || record.status === 'leave_early') late++;
+        } else {
+          notMarked++;
+        }
+      });
+    }
 
     const isDone = students.length > 0 && markedCount > 0;
     const rate = isDone && students.length > 0 ? Math.round((present / students.length) * 100) : 0;
 
     return { present, absent, late, notMarked, total: students.length, isDone, rate };
-  }, [students, selectedDate]);
+  }, [students, selectedDate, holidays]);
 
   // Class statistics for "BẢNG THỐNG KÊ CHI TIẾT TỪNG LỚP" (across teacher's classes)
   const classRows = useMemo<ClassRow[]>(() => {
+    const isBlocked = isAttendanceDayBlocked(selectedDate, holidays);
     const listClasses = teacherClasses.length > 0 
       ? teacherClasses 
       : [{ id: classId, name: className || 'Lớp của bạn', homeroomTeacher: '' } as SchoolClass];
@@ -118,15 +125,17 @@ export default function TeacherDashboard({
       let present = 0, absent = 0, late = 0;
       let markedCount = 0;
 
-      classStudents.forEach(s => {
-        const record = s.attendanceRecords?.[selectedDate];
-        if (record && record.status) {
-          markedCount++;
-          if (record.status === 'present') present++;
-          else if (record.status === 'absent') absent++;
-          else if (record.status === 'late' || record.status === 'leave_early') late++;
-        }
-      });
+      if (!isBlocked) {
+        classStudents.forEach(s => {
+          const record = s.attendanceRecords?.[selectedDate];
+          if (record && record.status) {
+            markedCount++;
+            if (record.status === 'present') present++;
+            else if (record.status === 'absent') absent++;
+            else if (record.status === 'late' || record.status === 'leave_early') late++;
+          }
+        });
+      }
 
       const total = classStudents.length;
       const isAttendanceDone = total > 0 && markedCount > 0;
@@ -144,7 +153,7 @@ export default function TeacherDashboard({
         isAttendanceDone
       };
     });
-  }, [teacherClasses, classId, className, teacherStudents, selectedDate]);
+  }, [teacherClasses, classId, className, teacherStudents, selectedDate, holidays]);
 
   // Sorted class rows
   const sortedClassRows = useMemo<ClassRow[]>(() => {
@@ -495,6 +504,7 @@ export default function TeacherDashboard({
         students={teacherStudents}
         classes={teacherClasses.length > 0 ? teacherClasses : [{ id: classId, name: className } as SchoolClass]}
         selectedDate={selectedDate}
+        holidays={holidays}
         onDateChange={setSelectedDate}
         onNavigateToAttendance={(cId) => {
           onSelectClass?.(cId);

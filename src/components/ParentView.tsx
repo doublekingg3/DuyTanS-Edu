@@ -8,7 +8,8 @@ import {
   SchoolYear, 
   SchoolActivityNews,
   ClassSchedule,
-  SchedulePeriod
+  SchedulePeriod,
+  AttendanceHoliday
 } from '../data';
 import { 
   Bell, 
@@ -67,6 +68,7 @@ import { useLanguage, translateSubject, translateDay, translateStatus, translate
 import { db, uploadImageToStorage } from '../lib/firebase';
 import { doc, setDoc, onSnapshot, getDoc } from 'firebase/firestore';
 import { getCurrentSchoolWeek, generateSchoolWeeks } from '../lib/schoolWeekUtils';
+import { isAttendanceDayBlocked } from '../lib/attendanceScheduleUtils';
 
 interface ParentViewProps {
   student: Student;
@@ -76,6 +78,7 @@ interface ParentViewProps {
   onEditStudent?: (student: Student) => void;
   onSelectStudent?: (studentId: string) => void;
   activities?: SchoolActivityNews[];
+  holidays?: AttendanceHoliday[];
 }
 
 type ParentTab = 'dashboard' | 'profile' | 'news' | 'weekly_plan' | 'attendance' | 'schedule' | 'lunch_menu';
@@ -96,7 +99,8 @@ export default function ParentView({
   schoolYears,
   onEditStudent,
   onSelectStudent,
-  activities = []
+  activities = [],
+  holidays = []
 }: ParentViewProps) {
   const { showAlert } = useAlert();
   const { t, isEn, language } = useLanguage();
@@ -380,9 +384,11 @@ export default function ParentView({
     }
   };
 
-  // Tính toán nhanh dữ liệu chuyên cần
+  // Tính toán nhanh dữ liệu chuyên cần (loại trừ ngày nghỉ lễ & cuối tuần thường)
   const attendanceStats = useMemo(() => {
-    const records = Object.values(currentViewStudent.attendanceRecords || {});
+    const records = Object.entries(currentViewStudent.attendanceRecords || {})
+      .filter(([dateStr]) => !isAttendanceDayBlocked(dateStr, holidays))
+      .map(([, rec]) => rec);
     const total = records.length;
     const present = records.filter(r => r.status === 'present').length;
     const absent = records.filter(r => r.status === 'absent').length;
@@ -397,14 +403,15 @@ export default function ParentView({
       leaveEarly,
       rate
     };
-  }, [currentViewStudent.attendanceRecords]);
+  }, [currentViewStudent.attendanceRecords, holidays]);
 
-  // Nhóm lịch sử điểm danh theo từng Tháng
+  // Nhóm lịch sử điểm danh theo từng Tháng (loại trừ ngày nghỉ lễ & cuối tuần thường)
   const attendanceGroupedByMonth = useMemo(() => {
     const records = currentViewStudent.attendanceRecords || {};
     const groups: Record<string, { monthLabel: string; year: number; month: number; items: { date: string; record: any }[] }> = {};
 
     Object.entries(records).forEach(([dateStr, record]) => {
+      if (isAttendanceDayBlocked(dateStr, holidays)) return;
       const parts = dateStr.split('-');
       let year = parseInt(parts[0], 10);
       let month = parseInt(parts[1], 10);
@@ -433,7 +440,7 @@ export default function ParentView({
     // Sắp xếp danh sách các tháng theo thứ tự giảm dần (Tháng mới nhất lên trước)
     const sortedKeys = Object.keys(groups).sort((a, b) => b.localeCompare(a));
     return { groups, sortedKeys };
-  }, [currentViewStudent.attendanceRecords, isEn]);
+  }, [currentViewStudent.attendanceRecords, isEn, holidays]);
 
   // Danh sách các menu bên trái cho Desktop
   const desktopMenuItems: {
@@ -1003,9 +1010,10 @@ export default function ParentView({
                     </div>
 
                     {/* Danh sách 3 ngày gần nhất */}
-                    {currentViewStudent.attendanceRecords && Object.keys(currentViewStudent.attendanceRecords).length > 0 ? (
+                    {attendanceStats.total > 0 ? (
                       <div className="space-y-2">
-                        {Object.entries(currentViewStudent.attendanceRecords)
+                        {Object.entries(currentViewStudent.attendanceRecords || {})
+                          .filter(([dateStr]) => !isAttendanceDayBlocked(dateStr, holidays))
                           .sort((a, b) => new Date(b[0]).getTime() - new Date(a[0]).getTime())
                           .slice(0, 3)
                           .map(([date, record]) => (

@@ -1,4 +1,15 @@
 
+export interface AttendanceHoliday {
+  id: string;
+  title: string;        // Nội dung nghỉ tùy ý nhập (Tết, Lễ, Trường có việc...)
+  startDate: string;    // YYYY-MM-DD
+  endDate: string;      // YYYY-MM-DD
+  makeupDate?: string;  // YYYY-MM-DD (Ngày học bù, VD Thứ 7 - sẽ mở điểm danh)
+  note?: string;
+  createdAt?: string;
+  createdBy?: string;
+}
+
 export interface AppSettings {
   pageTitle: string;
   pageIcon: string;
@@ -10,6 +21,7 @@ export interface AppSettings {
   disablePortal?: boolean;
   enableAttendanceAnalytics?: boolean;
   specialSubjects?: string;
+  attendanceHolidays?: AttendanceHoliday[];
 }
 
 export const defaultSettings: AppSettings = {
@@ -22,7 +34,8 @@ export const defaultSettings: AppSettings = {
   appName: "Trường Phổ Thông Duy Tân",
   disablePortal: false,
   enableAttendanceAnalytics: false,
-  specialSubjects: "Math, Tiếng Anh"
+  specialSubjects: "Math, Tiếng Anh",
+  attendanceHolidays: []
 };
 
 export interface GamificationData {

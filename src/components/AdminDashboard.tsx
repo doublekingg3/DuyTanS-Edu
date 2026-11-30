@@ -1,11 +1,12 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { Users, UserX, Clock, Calendar, BookOpen, CheckCircle, Check, AlertCircle } from 'lucide-react';
-import { Student, SchoolClass, sortClasses, SchoolActivityNews, UserAccount } from '../data';
+import { Student, SchoolClass, sortClasses, SchoolActivityNews, UserAccount, AttendanceHoliday } from '../data';
 import AbsentLateDetailTable from './AbsentLateDetailTable';
 import AttendanceRateTable from './AttendanceRateTable';
 import SchoolNewsGallery from './SchoolNewsGallery';
 import ClassComparisonChart from './ClassComparisonChart';
 import { useLanguage } from '../contexts/LanguageContext';
+import { isAttendanceDayBlocked } from '../lib/attendanceScheduleUtils';
 
 interface AdminDashboardProps {
   classes: SchoolClass[];
@@ -20,6 +21,7 @@ interface AdminDashboardProps {
   onDeleteActivity?: (id: string) => Promise<void> | void;
   canEditNews?: boolean;
   currentUser?: UserAccount | null;
+  holidays?: AttendanceHoliday[];
 }
 
 export default function AdminDashboard({ 
@@ -34,7 +36,8 @@ export default function AdminDashboard({
   onUpdateActivity,
   onDeleteActivity,
   canEditNews = false,
-  currentUser
+  currentUser,
+  holidays = []
 }: AdminDashboardProps) {
   const { t, isEn } = useLanguage();
   const [selectedGrade, setSelectedGrade] = useState<string>('all');
@@ -71,20 +74,23 @@ export default function AdminDashboard({
 
   // Thống kê theo từng lớp (kế thừa thứ tự đã sắp xếp của currentClasses)
   const classStats = useMemo(() => {
+    const isSelectedDateBlocked = isAttendanceDayBlocked(selectedDate, holidays);
     return currentClasses.map(c => {
       const classStudents = currentStudents.filter(s => s.classId === c.id);
       let present = 0, absent = 0, late = 0;
       let markedCount = 0;
       
-      classStudents.forEach(s => {
-        const record = s.attendanceRecords?.[selectedDate];
-        if (record && record.status) {
-          markedCount++;
-          if (record.status === 'present') present++;
-          else if (record.status === 'absent') absent++;
-          else if (record.status === 'late' || record.status === 'leave_early') late++;
-        }
-      });
+      if (!isSelectedDateBlocked) {
+        classStudents.forEach(s => {
+          const record = s.attendanceRecords?.[selectedDate];
+          if (record && record.status) {
+            markedCount++;
+            if (record.status === 'present') present++;
+            else if (record.status === 'absent') absent++;
+            else if (record.status === 'late' || record.status === 'leave_early') late++;
+          }
+        });
+      }
 
       const total = classStudents.length;
       // Lớp đã điểm danh nếu có dữ liệu điểm danh được giáo viên lưu lại
@@ -106,7 +112,7 @@ export default function AdminDashboard({
         markedCount
       };
     });
-  }, [currentClasses, currentStudents, selectedDate]);
+  }, [currentClasses, currentStudents, selectedDate, holidays]);
 
   // Thống kê điểm danh toàn trường / theo khối đang chọn theo ngày đang chọn
   const todayStats = useMemo(() => {
@@ -353,6 +359,7 @@ export default function AdminDashboard({
         students={currentStudents}
         classes={currentClasses}
         selectedDate={selectedDate}
+        holidays={holidays}
         onDateChange={setSelectedDate}
         onNavigateToAttendance={(classId) => {
           onSelectClass?.(classId);
