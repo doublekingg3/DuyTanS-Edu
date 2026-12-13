@@ -13,6 +13,8 @@ export interface ClassDailyStat {
   late: number;
   rate: number;
   isAttendanceDone: boolean;
+  attendanceTime?: string; // Thời gian GV điểm danh lớp (VD: 07:25:14)
+  isLateAttendanceTime?: boolean; // true nếu điểm danh sau 07:45
   absentStudents: Array<{
     id: string;
     fullName: string;
@@ -49,6 +51,8 @@ export interface TeacherDayRow {
   late: number;
   rate: number;
   isDone: boolean;
+  attendanceTime?: string;
+  isLateAttendanceTime?: boolean;
   absentStudents: Array<{
     id: string;
     fullName: string;
@@ -148,6 +152,67 @@ export function formatDayVN(dateStr: string): string {
 }
 
 /**
+ * Chuyển đổi chuỗi giờ điểm danh ("07:25:14", "7:25:14 SA", "02:10:00 PM"...)
+ * sang tổng số giây từ 00:00:00 và định dạng chuẩn HH:mm:ss
+ */
+export function parseAttendanceTime(timeStr?: string): { seconds: number; formatted: string } | null {
+  if (!timeStr || typeof timeStr !== 'string') return null;
+  const trimmed = timeStr.trim();
+  const match = trimmed.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!match) return null;
+
+  let h = parseInt(match[1], 10);
+  const m = parseInt(match[2], 10);
+  const s = match[3] ? parseInt(match[3], 10) : 0;
+
+  if (isNaN(h) || isNaN(m) || isNaN(s)) return null;
+
+  const upper = trimmed.toUpperCase();
+  if ((upper.includes('PM') || upper.includes('CH')) && h < 12) {
+    h += 12;
+  } else if ((upper.includes('AM') || upper.includes('SA')) && h === 12) {
+    h = 0;
+  }
+
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return {
+    seconds: h * 3600 + m * 60 + s,
+    formatted: `${pad(h)}:${pad(m)}:${pad(s)}`
+  };
+}
+
+/**
+ * Lấy thời gian điểm danh của lớp từ danh sách bản ghi các học sinh trong ngày
+ * (ưu tiên lấy mốc thời gian hoàn thành mới nhất trong ngày)
+ */
+function resolveClassAttendanceTime(times: Array<string | undefined>): {
+  attendanceTime?: string;
+  isLateAttendanceTime?: boolean;
+} {
+  const CUTOFF_SECONDS = 7 * 3600 + 45 * 60; // 07:45:00
+  let latest: { seconds: number; formatted: string } | null = null;
+  let rawFallback: string | undefined;
+
+  for (const t of times) {
+    if (!t || !t.trim()) continue;
+    if (!rawFallback) rawFallback = t.trim();
+    const parsed = parseAttendanceTime(t);
+    if (parsed && (!latest || parsed.seconds >= latest.seconds)) {
+      latest = parsed;
+    }
+  }
+
+  if (latest) {
+    return {
+      attendanceTime: latest.formatted,
+      isLateAttendanceTime: latest.seconds > CUTOFF_SECONDS
+    };
+  }
+
+  return rawFallback ? { attendanceTime: rawFallback, isLateAttendanceTime: false } : {};
+}
+
+/**
  * Lấy danh sách 5 ngày học (Thứ 2 đến Thứ 6) của tuần chứa ngày dateStr
  */
 export function getSchoolDaysOfWeek(dateStr: string): string[] {
@@ -208,12 +273,14 @@ export function getAdminDailyStats(
     let absentKP = 0;
     let late = 0;
     let markedCount = 0;
+    const recordedTimes: Array<string | undefined> = [];
     const absentStudents: ClassDailyStat['absentStudents'] = [];
 
     cStudents.forEach(s => {
       const rec = s.attendanceRecords?.[dateStr];
       if (rec && rec.status) {
         markedCount++;
+        if (rec.time) recordedTimes.push(rec.time);
         if (rec.status === 'present') {
           present++;
         } else if (rec.status === 'absent') {
@@ -234,6 +301,9 @@ export function getAdminDailyStats(
 
     const isDone = cStudents.length > 0 && markedCount > 0;
     const rate = isDone && cStudents.length > 0 ? Math.round((present / cStudents.length) * 100) : 0;
+    const { attendanceTime, isLateAttendanceTime } = isDone
+      ? resolveClassAttendanceTime(recordedTimes)
+      : {};
 
     if (isDone) {
       checkedCount++;
@@ -256,6 +326,8 @@ export function getAdminDailyStats(
       late,
       rate,
       isAttendanceDone: isDone,
+      attendanceTime,
+      isLateAttendanceTime,
       absentStudents
     };
   });
@@ -539,12 +611,14 @@ export function getTeacherClassDailyList(
     let absentKP = 0;
     let late = 0;
     let markedCount = 0;
+    const recordedTimes: Array<string | undefined> = [];
     const absentList: TeacherDayRow['absentStudents'] = [];
 
     classStudents.forEach(s => {
       const rec = s.attendanceRecords?.[dStr];
       if (rec && rec.status) {
         markedCount++;
+        if (rec.time) recordedTimes.push(rec.time);
         if (rec.status === 'present') {
           present++;
         } else if (rec.status === 'absent') {
@@ -565,6 +639,9 @@ export function getTeacherClassDailyList(
 
     const isDone = classStudents.length > 0 && markedCount > 0;
     const rate = isDone && classStudents.length > 0 ? Math.round((present / classStudents.length) * 100) : 0;
+    const { attendanceTime, isLateAttendanceTime } = isDone
+      ? resolveClassAttendanceTime(recordedTimes)
+      : {};
 
     return {
       date: dStr,
@@ -577,6 +654,8 @@ export function getTeacherClassDailyList(
       late,
       rate,
       isDone,
+      attendanceTime,
+      isLateAttendanceTime,
       absentStudents: absentList
     };
   });

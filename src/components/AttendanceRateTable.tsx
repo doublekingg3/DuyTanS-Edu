@@ -260,7 +260,7 @@ export default function AttendanceRateTable({
 
       if (mode === 'admin') {
         if (timeView === 'day') {
-          const headers = ['STT', 'Lớp', 'GVCN', 'Sĩ Số', 'Có Mặt', 'Vắng (Có phép)', 'Vắng (Không phép)', 'Đi Trễ', 'Tỉ Lệ Chuyên Cần (%)', 'Trạng Thái'];
+          const headers = ['STT', 'Lớp', 'GVCN', 'Sĩ Số', 'Có Mặt', 'Vắng (Có phép)', 'Vắng (Không phép)', 'Đi Trễ', 'Thời gian', 'Tỉ Lệ Chuyên Cần (%)', 'Trạng Thái'];
           const data = filteredAdminDailyStats.map((c, i) => [
             i + 1,
             c.className,
@@ -270,6 +270,7 @@ export default function AttendanceRateTable({
             c.isAttendanceDone ? c.absentP : 0,
             c.isAttendanceDone ? c.absentKP : 0,
             c.isAttendanceDone ? c.late : 0,
+            c.isAttendanceDone ? (c.attendanceTime || 'Đã ĐD') : 'Chưa điểm danh',
             c.isAttendanceDone ? `${c.rate}%` : 'Chưa điểm danh',
             c.isAttendanceDone ? 'Đã điểm danh' : 'Chưa điểm danh'
           ]);
@@ -335,7 +336,7 @@ export default function AttendanceRateTable({
         // Teacher mode
         const currentName = currentClassName || 'Lop_Chu_Nhiem';
         if (timeView === 'day') {
-          const headers = ['Ngày Học', 'Sĩ Số', 'Có Mặt', 'Vắng Có Phép', 'Vắng Không Phép', 'Đi Trễ', 'Tỉ Lệ (%)', 'Danh Sách Học Sinh Vắng', 'Trạng Thái'];
+          const headers = ['Ngày Học', 'Sĩ Số', 'Có Mặt', 'Vắng Có Phép', 'Vắng Không Phép', 'Đi Trễ', 'Thời gian', 'Tỉ Lệ (%)', 'Danh Sách Học Sinh Vắng', 'Trạng Thái'];
           const data = teacherDailyList.map(r => [
             r.dayLabel,
             r.total,
@@ -343,6 +344,7 @@ export default function AttendanceRateTable({
             r.isDone ? r.absentP : 0,
             r.isDone ? r.absentKP : 0,
             r.isDone ? r.late : 0,
+            r.isDone ? (r.attendanceTime || 'Đã ĐD') : 'Chưa điểm danh',
             r.isDone ? `${r.rate}%` : 'Chưa điểm danh',
             r.absentStudents.map(s => `${s.fullName} (${s.reason})`).join(', ') || 'Không có',
             r.isDone ? 'Đã điểm danh' : 'Chưa điểm danh'
@@ -720,6 +722,7 @@ export default function AttendanceRateTable({
                 <th className="hidden sm:table-cell px-2 sm:px-3 py-3 text-center text-white whitespace-nowrap">VẮNG (P)</th>
                 <th className="hidden sm:table-cell px-2 sm:px-3 py-3 text-center text-white whitespace-nowrap">VẮNG (KP)</th>
                 <th className="hidden lg:table-cell px-2 sm:px-3 py-3 text-center text-white whitespace-nowrap">ĐI TRỄ</th>
+                <th className="px-2 sm:px-3 py-3 text-center text-white whitespace-nowrap">Thời gian</th>
                 <th className="px-3 sm:px-4 py-3 text-center text-white whitespace-nowrap">TỈ LỆ CHUYÊN CẦN</th>
                 <th className="hidden sm:table-cell px-3 py-3 text-center text-white whitespace-nowrap">ĐÁNH GIÁ</th>
                 <th className="px-3 py-3 text-center text-white whitespace-nowrap">THAO TÁC</th>
@@ -765,6 +768,27 @@ export default function AttendanceRateTable({
                         <span className="text-slate-400">0</span>
                       )}
                     </td>
+                    <td className="px-2 sm:px-3 py-3 text-center whitespace-nowrap">
+                      {c.isAttendanceDone && c.attendanceTime ? (
+                        <span
+                          className={`inline-flex items-center gap-1 font-mono text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                            c.isLateAttendanceTime
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-teal-50 text-teal-800 border-teal-200'
+                          }`}
+                          title={
+                            c.isLateAttendanceTime
+                              ? `Điểm danh lúc ${c.attendanceTime} (Sau 07:45)`
+                              : `Điểm danh lúc ${c.attendanceTime} (Đúng giờ ≤ 07:45)`
+                          }
+                        >
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span>{c.attendanceTime}</span>
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 text-xs">—</span>
+                      )}
+                    </td>
                     <td className="px-3 sm:px-4 py-3 text-center">
                       {renderRateBadge(c.rate, c.isAttendanceDone)}
                     </td>
@@ -802,7 +826,7 @@ export default function AttendanceRateTable({
                 ))
               ) : (
                 <tr>
-                  <td colSpan={11} className="px-6 py-8 text-center text-slate-400 italic">
+                  <td colSpan={12} className="px-6 py-8 text-center text-slate-400 italic">
                     Không tìm thấy lớp học nào phù hợp với bộ lọc.
                   </td>
                 </tr>
@@ -959,6 +983,7 @@ export default function AttendanceRateTable({
                 <th className="px-2 sm:px-3 py-3 text-center text-white whitespace-nowrap">VẮNG (P)</th>
                 <th className="px-2 sm:px-3 py-3 text-center text-white whitespace-nowrap">VẮNG (KP)</th>
                 <th className="hidden sm:table-cell px-2 sm:px-3 py-3 text-center text-white whitespace-nowrap">ĐI TRỄ</th>
+                <th className="px-2 sm:px-3 py-3 text-center text-white whitespace-nowrap">Thời gian</th>
                 <th className="px-3 sm:px-4 py-3 text-center text-white whitespace-nowrap">TỈ LỆ NGÀY</th>
                 <th className="px-3 sm:px-4 py-3 text-white whitespace-nowrap">HỌC SINH VẮNG TRONG NGÀY</th>
                 <th className="px-3 py-3 text-center text-white whitespace-nowrap">TRẠNG THÁI</th>
@@ -1011,6 +1036,27 @@ export default function AttendanceRateTable({
                       <span className="font-bold text-amber-600">{r.late}</span>
                     ) : (
                       <span className="text-slate-400">0</span>
+                    )}
+                  </td>
+                  <td className="px-2 sm:px-3 py-3 text-center whitespace-nowrap">
+                    {r.isDone && r.attendanceTime ? (
+                      <span
+                        className={`inline-flex items-center gap-1 font-mono text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                          r.isLateAttendanceTime
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : 'bg-teal-50 text-teal-800 border-teal-200'
+                        }`}
+                        title={
+                          r.isLateAttendanceTime
+                            ? `Điểm danh lúc ${r.attendanceTime} (Sau 07:45)`
+                            : `Điểm danh lúc ${r.attendanceTime} (Đúng giờ ≤ 07:45)`
+                        }
+                      >
+                        <Clock className="w-3 h-3 shrink-0" />
+                        <span>{r.attendanceTime}</span>
+                      </span>
+                    ) : (
+                      <span className="text-slate-400 text-xs">—</span>
                     )}
                   </td>
                   <td className="px-3 sm:px-4 py-3 text-center">

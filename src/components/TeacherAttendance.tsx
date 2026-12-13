@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Student, UserAccount, SchoolClass, AppSettings, AttendanceHoliday, defaultSettings } from '../data';
 import { 
   Calendar, 
@@ -21,7 +21,8 @@ import {
   Edit2,
   X,
   BarChart3,
-  ArrowRight
+  ArrowRight,
+  Lock
 } from 'lucide-react';
 import { useAlert } from '../contexts/AlertContext';
 import { canUserEdit } from '../lib/permissions';
@@ -94,10 +95,36 @@ export default function TeacherAttendance({
   );
 
   const [attendanceDate, setAttendanceDate] = useState(() => getLocalDateISO());
+  const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'present' | 'absent' | 'late' | 'leave_early' | 'unmarked'>('all');
   const [editingReasonStudentId, setEditingReasonStudentId] = useState<string | null>(null);
   const [reasonInput, setReasonInput] = useState('');
+
+  // Cập nhật đồng hồ thời gian thực mỗi 15 giây để tự động khóa điểm danh đúng sau 07:45 sáng
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setCurrentTime(new Date());
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Khoá điểm danh sau 07:45 sáng đối với Giáo viên (BGH / Admin vẫn điểm danh bình thường)
+  const isTeacherRole = role !== 'admin' && user?.role !== 'admin';
+  const todayISO = getLocalDateISO(currentTime);
+  const isAfterCutoff745 =
+    currentTime.getHours() > 7 ||
+    (currentTime.getHours() === 7 &&
+      (currentTime.getMinutes() > 45 ||
+        (currentTime.getMinutes() === 45 && currentTime.getSeconds() > 0)));
+  const isLockedByCutoff =
+    isTeacherRole &&
+    (attendanceDate < todayISO || (attendanceDate === todayISO && isAfterCutoff745));
+  const currentTimeDisplay = currentTime.toLocaleTimeString('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  });
 
   // Chế độ xem Báo cáo thống kê & Cảnh báo sớm (chỉ dành cho GV và BGH)
   const [showAnalyticsReport, setShowAnalyticsReport] = useState(false);
@@ -210,6 +237,11 @@ export default function TeacherAttendance({
 
   // Cập nhật trạng thái điểm danh
   const handleStatusChange = async (student: Student, newStatus: 'present' | 'absent' | 'late' | 'leave_early') => {
+    if (isLockedByCutoff) {
+      showAlert('Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên. Vui lòng liên hệ Ban Giám Hiệu (BGH) để cập nhật.', 'error');
+      return;
+    }
+
     if (dayInfo.isBlocked) {
       if (dayInfo.isHoliday) {
         showAlert(`Ngày ${formattedDisplayDate} là ngày nghỉ lễ (${dayInfo.holiday?.title || 'Nghỉ lễ'}) — Không điểm danh và không tính ngày vắng.`, 'info');
@@ -244,6 +276,13 @@ export default function TeacherAttendance({
       return;
     }
 
+    const timeStr = new Date().toLocaleTimeString('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    });
+
     const updatedStudent: Student = {
       ...student,
       attendanceRecords: {
@@ -251,7 +290,7 @@ export default function TeacherAttendance({
         [attendanceDate]: {
           status: newStatus,
           reason: newStatus === 'present' ? '' : (existingForDate?.reason || ''),
-          time: new Date().toLocaleTimeString('vi-VN')
+          time: timeStr
         }
       }
     };
@@ -261,9 +300,20 @@ export default function TeacherAttendance({
 
   // Cập nhật lý do
   const handleSaveReason = (student: Student, reason: string) => {
-    if (dayInfo.isBlocked) return;
+    if (dayInfo.isBlocked || isLockedByCutoff) {
+      if (isLockedByCutoff) {
+        showAlert('Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên.', 'error');
+      }
+      return;
+    }
     const currentRecords = student.attendanceRecords || {};
-    const existingForDate = currentRecords[attendanceDate] || { status: 'absent', time: new Date().toLocaleTimeString('vi-VN') };
+    const timeStr = new Date().toLocaleTimeString('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    });
+    const existingForDate = currentRecords[attendanceDate] || { status: 'absent', time: timeStr };
 
     const updatedStudent: Student = {
       ...student,
@@ -361,6 +411,11 @@ export default function TeacherAttendance({
 
   // Điểm danh nhanh: Đánh dấu tất cả có mặt
   const handleMarkAllPresent = () => {
+    if (isLockedByCutoff) {
+      showAlert('Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên. Vui lòng liên hệ Ban Giám Hiệu (BGH) để cập nhật.', 'error');
+      return;
+    }
+
     if (dayInfo.isBlocked) {
       showAlert(
         dayInfo.isHoliday
@@ -376,7 +431,12 @@ export default function TeacherAttendance({
       return;
     }
 
-    const timeStr = new Date().toLocaleTimeString('vi-VN');
+    const timeStr = new Date().toLocaleTimeString('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    });
     sortedStudents.forEach(student => {
       const currentRecords = student.attendanceRecords || {};
       const updatedStudent: Student = {
@@ -938,11 +998,25 @@ export default function TeacherAttendance({
             {/* Mark All Present Button */}
             {!(showAnalyticsReport && enableAttendanceAnalytics) && !dayInfo.isBlocked && (
               <button
+                type="button"
                 onClick={handleMarkAllPresent}
-                className="flex-1 sm:flex-none px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-semibold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap cursor-pointer"
-                title="Đánh dấu tất cả học sinh có mặt hôm nay"
+                disabled={isLockedByCutoff}
+                className={`flex-1 sm:flex-none px-3.5 py-2 font-semibold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap ${
+                  isLockedByCutoff
+                    ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                    : 'bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white cursor-pointer'
+                }`}
+                title={
+                  isLockedByCutoff
+                    ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên'
+                    : 'Đánh dấu tất cả học sinh có mặt hôm nay'
+                }
               >
-                <CheckCircle className="w-4 h-4 shrink-0" />
+                {isLockedByCutoff ? (
+                  <Lock className="w-4 h-4 shrink-0" />
+                ) : (
+                  <CheckCircle className="w-4 h-4 shrink-0" />
+                )}
                 <span>Tất cả có mặt</span>
               </button>
             )}
@@ -959,6 +1033,30 @@ export default function TeacherAttendance({
           </div>
         </div>
       </div>
+
+      {/* Banner thông báo KHÓA điểm danh sau 07:45 sáng đối với Giáo viên (BGH không bị khóa) */}
+      {!(showAnalyticsReport && enableAttendanceAnalytics) && !dayInfo.isBlocked && isLockedByCutoff && (
+        <div className="mb-4 p-3.5 sm:p-4 rounded-2xl bg-rose-50 border border-rose-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm sm:text-base font-bold text-rose-950">
+                  Đã khóa điểm danh sau 07:45 sáng (Chế độ chỉ xem)
+                </span>
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-200/80 text-rose-900">
+                  Hiện tại: {currentTimeDisplay}
+                </span>
+              </div>
+              <p className="text-xs text-rose-800 mt-0.5">
+                Quy định nhà trường khóa thao tác điểm danh sau <strong>07:45</strong> sáng đối với Giáo viên. Nếu cần cập nhật bổ sung, vui lòng báo <strong>Ban Giám Hiệu (BGH)</strong> hỗ trợ.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Banner thông báo trạng thái Ngày nghỉ lễ / Ngày học bù (Thứ 7) / Cuối tuần */}
       {!(showAnalyticsReport && enableAttendanceAnalytics) && dayInfo.isHoliday && (
@@ -1371,13 +1469,20 @@ export default function TeacherAttendance({
                   <div className="grid grid-cols-4 gap-1.5 mb-2">
                     <button
                       type="button"
+                      disabled={isLockedByCutoff}
                       onClick={() => handleStatusChange(student, 'present')}
-                      className={`h-10 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition-all active:scale-95 ${
+                      className={`h-10 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition-all ${
                         currentStatus === 'present'
                           ? 'bg-emerald-600 text-white shadow-xs'
                           : 'bg-slate-100 text-slate-700 hover:bg-emerald-50 hover:text-emerald-700 border border-slate-200/60'
-                      } ${role !== 'admin' ? 'opacity-80' : ''}`}
-                      title={role !== 'admin' ? 'Chỉ Admin mới có quyền bấm Có mặt' : 'Bấm 2 lần để tắt điểm danh'}
+                      } ${isLockedByCutoff ? 'opacity-50 cursor-not-allowed' : 'active:scale-95'} ${role !== 'admin' && !isLockedByCutoff ? 'opacity-80' : ''}`}
+                      title={
+                        isLockedByCutoff
+                          ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên'
+                          : role !== 'admin'
+                          ? 'Chỉ Admin mới có quyền bấm Có mặt'
+                          : 'Bấm 2 lần để tắt điểm danh'
+                      }
                     >
                       <Check className="w-3.5 h-3.5" />
                       <span>Có mặt</span>
@@ -1385,12 +1490,14 @@ export default function TeacherAttendance({
 
                     <button
                       type="button"
+                      disabled={isLockedByCutoff}
                       onClick={() => handleStatusChange(student, 'absent')}
-                      className={`h-10 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition-all active:scale-95 ${
+                      className={`h-10 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition-all ${
                         currentStatus === 'absent'
                           ? 'bg-red-600 text-white shadow-xs'
                           : 'bg-slate-100 text-slate-700 hover:bg-red-50 hover:text-red-700 border border-slate-200/60'
-                      }`}
+                      } ${isLockedByCutoff ? 'opacity-50 cursor-not-allowed' : 'active:scale-95'}`}
+                      title={isLockedByCutoff ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên' : undefined}
                     >
                       <XCircle className="w-3.5 h-3.5" />
                       <span>Vắng</span>
@@ -1398,12 +1505,14 @@ export default function TeacherAttendance({
 
                     <button
                       type="button"
+                      disabled={isLockedByCutoff}
                       onClick={() => handleStatusChange(student, 'late')}
-                      className={`h-10 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition-all active:scale-95 ${
+                      className={`h-10 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition-all ${
                         currentStatus === 'late'
                           ? 'bg-amber-500 text-white shadow-xs'
                           : 'bg-slate-100 text-slate-700 hover:bg-amber-50 hover:text-amber-700 border border-slate-200/60'
-                      }`}
+                      } ${isLockedByCutoff ? 'opacity-50 cursor-not-allowed' : 'active:scale-95'}`}
+                      title={isLockedByCutoff ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên' : undefined}
                     >
                       <Clock className="w-3.5 h-3.5" />
                       <span>Trễ</span>
@@ -1411,12 +1520,14 @@ export default function TeacherAttendance({
 
                     <button
                       type="button"
+                      disabled={isLockedByCutoff}
                       onClick={() => handleStatusChange(student, 'leave_early')}
-                      className={`h-10 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition-all active:scale-95 ${
+                      className={`h-10 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition-all ${
                         currentStatus === 'leave_early'
                           ? 'bg-indigo-600 text-white shadow-xs'
                           : 'bg-slate-100 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 border border-slate-200/60'
-                      }`}
+                      } ${isLockedByCutoff ? 'opacity-50 cursor-not-allowed' : 'active:scale-95'}`}
+                      title={isLockedByCutoff ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên' : undefined}
                     >
                       <span>Về sớm</span>
                     </button>
@@ -1427,26 +1538,28 @@ export default function TeacherAttendance({
                 {currentStatus && currentStatus !== 'present' && (
                   <div className="pt-2 border-t border-slate-100 space-y-1.5">
                     {/* Quick 1-tap reason tag chips */}
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[10px] text-slate-400 font-medium">Chọn nhanh:</span>
-                      {(QUICK_REASONS[currentStatus] || []).map((tag) => (
-                        <button
-                          key={tag}
-                          type="button"
-                          onClick={() => handleSaveReason(student, tag)}
-                          className={`px-2 py-0.5 rounded-lg text-[11px] font-medium border transition-colors ${
-                            currentReason === tag
-                              ? 'bg-teal-700 text-white border-teal-700 font-bold'
-                              : 'bg-white border-slate-200 text-slate-600 hover:bg-teal-50'
-                          }`}
-                        >
-                          {tag}
-                        </button>
-                      ))}
-                    </div>
+                    {!isLockedByCutoff && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[10px] text-slate-400 font-medium">Chọn nhanh:</span>
+                        {(QUICK_REASONS[currentStatus] || []).map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => handleSaveReason(student, tag)}
+                            className={`px-2 py-0.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                              currentReason === tag
+                                ? 'bg-teal-700 text-white border-teal-700 font-bold'
+                                : 'bg-white border-slate-200 text-slate-600 hover:bg-teal-50'
+                            }`}
+                          >
+                            {tag}
+                          </button>
+                        ))}
+                      </div>
+                    )}
 
                     {/* Inline edit reason */}
-                    {isEditingReason ? (
+                    {isEditingReason && !isLockedByCutoff ? (
                       <div className="flex items-center gap-1.5 mt-1">
                         <input
                           type="text"
@@ -1478,15 +1591,18 @@ export default function TeacherAttendance({
                     ) : (
                       <div 
                         onClick={() => {
+                          if (isLockedByCutoff) return;
                           setEditingReasonStudentId(student.id);
                           setReasonInput(currentReason);
                         }}
-                        className="flex items-center justify-between bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-200 cursor-pointer"
+                        className={`flex items-center justify-between bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-200 ${
+                          isLockedByCutoff ? 'opacity-75 cursor-not-allowed' : 'cursor-pointer'
+                        }`}
                       >
                         <span className={`text-xs ${currentReason ? 'text-slate-800 font-medium' : 'text-slate-400 italic'}`}>
-                          {currentReason ? `Lý do: ${currentReason}` : 'Chạm để gõ lý do khác...'}
+                          {currentReason ? `Lý do: ${currentReason}` : (isLockedByCutoff ? 'Không có lý do' : 'Chạm để gõ lý do khác...')}
                         </span>
-                        <Edit2 className="w-3 h-3 text-slate-400 shrink-0" />
+                        {!isLockedByCutoff && <Edit2 className="w-3 h-3 text-slate-400 shrink-0" />}
                       </div>
                     )}
                   </div>
@@ -1574,17 +1690,26 @@ export default function TeacherAttendance({
                               : 'Cuối tuần (Thứ 7 & CN) - Không điểm danh'}
                           </span>
                         ) : (
-                          <div className="inline-flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
+                          <div className={`inline-flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 ${isLockedByCutoff ? 'opacity-65' : ''}`}>
                             {/* Có mặt */}
                             <button
                               type="button"
+                              disabled={isLockedByCutoff}
                               onClick={() => handleStatusChange(student, 'present')}
                               className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
                                 currentStatus === 'present'
                                   ? 'bg-emerald-600 text-white shadow-xs font-bold scale-[1.02]'
+                                  : isLockedByCutoff
+                                  ? 'text-slate-400'
                                   : 'text-slate-600 hover:text-emerald-700 hover:bg-emerald-50'
-                              } ${role !== 'admin' ? 'opacity-80' : ''}`}
-                              title={role !== 'admin' ? 'Chỉ Admin mới có quyền bấm Có mặt' : 'Bấm 2 lần để tắt điểm danh'}
+                              } ${isLockedByCutoff ? 'cursor-not-allowed' : ''} ${role !== 'admin' && !isLockedByCutoff ? 'opacity-80' : ''}`}
+                              title={
+                                isLockedByCutoff
+                                  ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên'
+                                  : role !== 'admin'
+                                  ? 'Chỉ Admin mới có quyền bấm Có mặt'
+                                  : 'Bấm 2 lần để tắt điểm danh'
+                              }
                             >
                               <Check className={`w-3.5 h-3.5 ${currentStatus === 'present' ? 'text-white' : 'text-emerald-600'}`} />
                               Có mặt
@@ -1593,12 +1718,16 @@ export default function TeacherAttendance({
                             {/* Vắng mặt */}
                             <button
                               type="button"
+                              disabled={isLockedByCutoff}
                               onClick={() => handleStatusChange(student, 'absent')}
                               className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
                                 currentStatus === 'absent'
                                   ? 'bg-red-600 text-white shadow-xs font-bold scale-[1.02]'
+                                  : isLockedByCutoff
+                                  ? 'text-slate-400'
                                   : 'text-slate-600 hover:text-red-700 hover:bg-red-50'
-                              }`}
+                              } ${isLockedByCutoff ? 'cursor-not-allowed' : ''}`}
+                              title={isLockedByCutoff ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên' : undefined}
                             >
                               <XCircle className={`w-3.5 h-3.5 ${currentStatus === 'absent' ? 'text-white' : 'text-red-500'}`} />
                               Vắng mặt
@@ -1607,12 +1736,16 @@ export default function TeacherAttendance({
                             {/* Đi trễ */}
                             <button
                               type="button"
+                              disabled={isLockedByCutoff}
                               onClick={() => handleStatusChange(student, 'late')}
                               className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
                                 currentStatus === 'late'
                                   ? 'bg-amber-500 text-white shadow-xs font-bold scale-[1.02]'
+                                  : isLockedByCutoff
+                                  ? 'text-slate-400'
                                   : 'text-slate-600 hover:text-amber-700 hover:bg-amber-50'
-                              }`}
+                              } ${isLockedByCutoff ? 'cursor-not-allowed' : ''}`}
+                              title={isLockedByCutoff ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên' : undefined}
                             >
                               <Clock className={`w-3.5 h-3.5 ${currentStatus === 'late' ? 'text-white' : 'text-amber-500'}`} />
                               Đi trễ
@@ -1621,12 +1754,16 @@ export default function TeacherAttendance({
                             {/* Về sớm */}
                             <button
                               type="button"
+                              disabled={isLockedByCutoff}
                               onClick={() => handleStatusChange(student, 'leave_early')}
                               className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition-all ${
                                 currentStatus === 'leave_early'
                                   ? 'bg-indigo-600 text-white shadow-xs font-bold scale-[1.02]'
+                                  : isLockedByCutoff
+                                  ? 'text-slate-400'
                                   : 'text-slate-600 hover:text-indigo-700 hover:bg-indigo-50'
-                              }`}
+                              } ${isLockedByCutoff ? 'cursor-not-allowed' : ''}`}
+                              title={isLockedByCutoff ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên' : undefined}
                             >
                               Về sớm
                             </button>
@@ -1636,7 +1773,7 @@ export default function TeacherAttendance({
 
                       {/* Lý do */}
                       <td className="px-4 py-3.5">
-                        {isEditingReason ? (
+                        {isEditingReason && !isLockedByCutoff ? (
                           <div className="flex items-center gap-1.5">
                             <input
                               type="text"
@@ -1668,18 +1805,29 @@ export default function TeacherAttendance({
                         ) : (
                           <div 
                             onClick={() => {
+                              if (dayInfo.isBlocked || isLockedByCutoff) return;
                               setEditingReasonStudentId(student.id);
                               setReasonInput(currentReason);
                             }}
-                            className="group/reason flex items-center justify-between cursor-pointer py-1 px-2 rounded-lg hover:bg-slate-100/80 transition-colors"
-                            title="Bấm vào để nhập hoặc sửa lý do"
+                            className={`group/reason flex items-center justify-between py-1 px-2 rounded-lg transition-colors ${
+                              dayInfo.isBlocked || isLockedByCutoff
+                                ? 'cursor-not-allowed opacity-75'
+                                : 'cursor-pointer hover:bg-slate-100/80'
+                            }`}
+                            title={
+                              isLockedByCutoff
+                                ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên'
+                                : 'Bấm vào để nhập hoặc sửa lý do'
+                            }
                           >
                             <span className={`text-xs ${currentReason ? 'text-slate-700 font-medium' : 'text-slate-400 italic'}`}>
-                              {currentReason || (currentStatus === 'absent' ? 'Nhập lý do vắng (nghỉ phép/ốm...)' : currentStatus === 'late' ? 'Nhập lý do đi trễ...' : 'Ghi chú lý do nếu có...')}
+                              {currentReason || (isLockedByCutoff ? '—' : (currentStatus === 'absent' ? 'Nhập lý do vắng (nghỉ phép/ốm...)' : currentStatus === 'late' ? 'Nhập lý do đi trễ...' : 'Ghi chú lý do nếu có...'))}
                             </span>
-                            <span className="text-[10px] text-teal-600 opacity-0 group-hover/reason:opacity-100 font-medium ml-2 shrink-0">
-                              Sửa
-                            </span>
+                            {!dayInfo.isBlocked && !isLockedByCutoff && (
+                              <span className="text-[10px] text-teal-600 opacity-0 group-hover/reason:opacity-100 font-medium ml-2 shrink-0">
+                                Sửa
+                              </span>
+                            )}
                           </div>
                         )}
                       </td>
