@@ -1058,15 +1058,6 @@ export default function TeacherAttendance({
                   <Unlock className="w-4 h-4 text-emerald-600 shrink-0" />
                 )}
                 <span>Khoá điểm danh</span>
-                <span
-                  className={`px-1.5 py-0.2 text-[10px] font-mono font-extrabold rounded-full ${
-                    attendanceLockEnabled
-                      ? 'bg-amber-400/20 text-amber-200 border border-amber-300/30'
-                      : 'bg-emerald-600 text-white'
-                  }`}
-                >
-                  {attendanceLockEnabled ? `${attendanceOpenTime}–${attendanceLockTime}` : 'Đang mở'}
-                </span>
               </button>
             )}
 
