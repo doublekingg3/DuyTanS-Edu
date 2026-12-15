@@ -37,6 +37,7 @@ interface TeacherDashboardProps {
   onNavigateToAttendance?: (classId?: string) => void;
   activities?: SchoolActivityNews[];
   holidays?: AttendanceHoliday[];
+  attendanceLockTime?: string;
 }
 
 interface ClassRow {
@@ -60,7 +61,8 @@ export default function TeacherDashboard({
   onSelectClass,
   onNavigateToAttendance,
   activities = [],
-  holidays = []
+  holidays = [],
+  attendanceLockTime = '07:45'
 }: TeacherDashboardProps) {
   const { t, isEn } = useLanguage();
   const [selectedDate, setSelectedDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
@@ -335,6 +337,7 @@ export default function TeacherDashboard({
         currentClassName={className}
         students={students}
         classes={teacherClasses.length > 0 ? teacherClasses : classes}
+        attendanceLockTime={attendanceLockTime}
         onNavigateToAttendance={onNavigateToAttendance}
         onSelectClass={onSelectClass}
       />

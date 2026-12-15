@@ -551,6 +551,7 @@ export default function TeacherView({
               canEditNews={role === 'admin'}
               currentUser={user}
               holidays={settings?.attendanceHolidays || []}
+              attendanceLockTime={settings?.attendanceLockTime || '07:45'}
             />
           )}
 
@@ -568,6 +569,7 @@ export default function TeacherView({
               }}
               activities={activities}
               holidays={settings?.attendanceHolidays || []}
+              attendanceLockTime={settings?.attendanceLockTime || '07:45'}
             />
           )}
 

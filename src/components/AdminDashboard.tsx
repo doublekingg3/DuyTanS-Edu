@@ -22,6 +22,7 @@ interface AdminDashboardProps {
   canEditNews?: boolean;
   currentUser?: UserAccount | null;
   holidays?: AttendanceHoliday[];
+  attendanceLockTime?: string;
 }
 
 export default function AdminDashboard({ 
@@ -37,7 +38,8 @@ export default function AdminDashboard({
   onDeleteActivity,
   canEditNews = false,
   currentUser,
-  holidays = []
+  holidays = [],
+  attendanceLockTime = '07:45'
 }: AdminDashboardProps) {
   const { t, isEn } = useLanguage();
   const [selectedGrade, setSelectedGrade] = useState<string>('all');
@@ -384,6 +386,7 @@ export default function AdminDashboard({
         classes={currentClasses}
         students={currentStudents}
         schoolYearName={schoolYearId}
+        attendanceLockTime={attendanceLockTime}
         onSelectClass={onSelectClass}
         onNavigateToAttendance={onNavigateToAttendance}
       />

@@ -48,6 +48,7 @@ interface AttendanceRateTableProps {
   schoolYearName?: string;
   currentClassId?: string;
   currentClassName?: string;
+  attendanceLockTime?: string;
   onNavigateToAttendance?: (classId?: string) => void;
   onSelectClass?: (classId: string) => void;
 }
@@ -59,6 +60,7 @@ export default function AttendanceRateTable({
   schoolYearName,
   currentClassId,
   currentClassName,
+  attendanceLockTime = '07:45',
   onNavigateToAttendance,
   onSelectClass
 }: AttendanceRateTableProps) {
@@ -116,8 +118,8 @@ export default function AttendanceRateTable({
   // ----------------------------------------------------------------------
   // 1. Thống kê theo ngày (Admin)
   const adminDaily = useMemo(() => {
-    return getAdminDailyStats(classes, students, selectedDate);
-  }, [classes, students, selectedDate]);
+    return getAdminDailyStats(classes, students, selectedDate, attendanceLockTime);
+  }, [classes, students, selectedDate, attendanceLockTime]);
 
   // Lọc theo khối và từ khóa tìm kiếm (Admin Daily)
   const filteredAdminDailyStats = useMemo(() => {
@@ -191,8 +193,8 @@ export default function AttendanceRateTable({
   // ----------------------------------------------------------------------
   // 1. Thống kê theo ngày của lớp chủ nhiệm
   const teacherDailyList = useMemo<TeacherDayRow[]>(() => {
-    return getTeacherClassDailyList(targetClassStudents, selectedDate);
-  }, [targetClassStudents, selectedDate]);
+    return getTeacherClassDailyList(targetClassStudents, selectedDate, attendanceLockTime);
+  }, [targetClassStudents, selectedDate, attendanceLockTime]);
 
   // 2. Thống kê theo tuần của lớp chủ nhiệm
   const teacherWeeklyList = useMemo<TeacherWeekRow[]>(() => {
@@ -778,8 +780,8 @@ export default function AttendanceRateTable({
                           }`}
                           title={
                             c.isLateAttendanceTime
-                              ? `Điểm danh lúc ${c.attendanceTime} (Sau 07:45)`
-                              : `Điểm danh lúc ${c.attendanceTime} (Đúng giờ ≤ 07:45)`
+                              ? `Điểm danh lúc ${c.attendanceTime} (Sau ${attendanceLockTime})`
+                              : `Điểm danh lúc ${c.attendanceTime} (Đúng giờ ≤ ${attendanceLockTime})`
                           }
                         >
                           <Clock className="w-3 h-3 shrink-0" />
@@ -1048,8 +1050,8 @@ export default function AttendanceRateTable({
                         }`}
                         title={
                           r.isLateAttendanceTime
-                            ? `Điểm danh lúc ${r.attendanceTime} (Sau 07:45)`
-                            : `Điểm danh lúc ${r.attendanceTime} (Đúng giờ ≤ 07:45)`
+                            ? `Điểm danh lúc ${r.attendanceTime} (Sau ${attendanceLockTime})`
+                            : `Điểm danh lúc ${r.attendanceTime} (Đúng giờ ≤ ${attendanceLockTime})`
                         }
                       >
                         <Clock className="w-3 h-3 shrink-0" />

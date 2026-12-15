@@ -22,13 +22,15 @@ import {
   X,
   BarChart3,
   ArrowRight,
-  Lock
+  Lock,
+  Unlock
 } from 'lucide-react';
 import { useAlert } from '../contexts/AlertContext';
 import { canUserEdit } from '../lib/permissions';
 import AttendanceAnalyticsReport from './AttendanceAnalyticsReport';
 import AttendanceHolidayManagerModal from './AttendanceHolidayManagerModal';
 import CancelAttendanceModal from './CancelAttendanceModal';
+import AttendanceLockModal from './AttendanceLockModal';
 import {
   getAttendanceDayInfo,
   isAttendanceDayBlocked,
@@ -101,7 +103,7 @@ export default function TeacherAttendance({
   const [editingReasonStudentId, setEditingReasonStudentId] = useState<string | null>(null);
   const [reasonInput, setReasonInput] = useState('');
 
-  // Cập nhật đồng hồ thời gian thực mỗi 15 giây để tự động khóa điểm danh đúng sau 07:45 sáng
+  // Cập nhật đồng hồ thời gian thực mỗi 15 giây để tự động khóa điểm danh đúng mốc giờ BGH cấu hình
   useEffect(() => {
     const timer = window.setInterval(() => {
       setCurrentTime(new Date());
@@ -109,29 +111,84 @@ export default function TeacherAttendance({
     return () => window.clearInterval(timer);
   }, []);
 
-  // Khoá điểm danh sau 07:45 sáng đối với Giáo viên (BGH / Admin vẫn điểm danh bình thường)
+  // Cấu hình khung giờ mở & khóa điểm danh linh hoạt từ Firebase (mặc định bật, 06:30 - 07:45)
+  const attendanceLockEnabled = settings?.attendanceLockEnabled ?? true;
+  const attendanceOpenTime = useMemo(() => {
+    const raw = settings?.attendanceOpenTime;
+    if (raw && /^\d{2}:\d{2}$/.test(raw)) {
+      const [h, m] = raw.split(':').map(Number);
+      if (!isNaN(h) && !isNaN(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+        return raw;
+      }
+    }
+    return '06:30';
+  }, [settings?.attendanceOpenTime]);
+
+  const attendanceLockTime = useMemo(() => {
+    const raw = settings?.attendanceLockTime;
+    if (raw && /^\d{2}:\d{2}$/.test(raw)) {
+      const [h, m] = raw.split(':').map(Number);
+      if (!isNaN(h) && !isNaN(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+        return raw;
+      }
+    }
+    return '07:45';
+  }, [settings?.attendanceLockTime]);
+
+  // Khoá điểm danh ngoài khung giờ quy định đối với Giáo viên (BGH / Admin vẫn điểm danh bình thường)
   const isTeacherRole = role !== 'admin' && user?.role !== 'admin';
   const todayISO = getLocalDateISO(currentTime);
-  const isAfterCutoff745 =
-    currentTime.getHours() > 7 ||
-    (currentTime.getHours() === 7 &&
-      (currentTime.getMinutes() > 45 ||
-        (currentTime.getMinutes() === 45 && currentTime.getSeconds() > 0)));
-  const isLockedByCutoff =
-    isTeacherRole &&
-    (attendanceDate < todayISO || (attendanceDate === todayISO && isAfterCutoff745));
+  const [openHour, openMinute] = attendanceOpenTime.split(':').map(Number);
+  const [lockHour, lockMinute] = attendanceLockTime.split(':').map(Number);
+  const nowTotalSeconds =
+    currentTime.getHours() * 3600 + currentTime.getMinutes() * 60 + currentTime.getSeconds();
+  const openTotalSeconds = openHour * 3600 + openMinute * 60;
+  const lockTotalSeconds = lockHour * 3600 + lockMinute * 60;
+
+  const isBeforeOpenTime = nowTotalSeconds < openTotalSeconds;
+  const isAfterCutoff = nowTotalSeconds > lockTotalSeconds;
+
+  const lockReason: 'none' | 'past_day' | 'future_day' | 'before_open' | 'after_cutoff' =
+    !attendanceLockEnabled || !isTeacherRole
+      ? 'none'
+      : attendanceDate < todayISO
+      ? 'past_day'
+      : attendanceDate > todayISO
+      ? 'future_day'
+      : isBeforeOpenTime
+      ? 'before_open'
+      : isAfterCutoff
+      ? 'after_cutoff'
+      : 'none';
+
+  const isLockedByCutoff = lockReason !== 'none';
   const currentTimeDisplay = currentTime.toLocaleTimeString('vi-VN', {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false
   });
 
+  const lockTooltipText =
+    lockReason === 'before_open'
+      ? `Chưa đến giờ mở điểm danh (${attendanceOpenTime}). Khung giờ: ${attendanceOpenTime} – ${attendanceLockTime}`
+      : lockReason === 'future_day'
+      ? `Chưa đến ngày điểm danh (Chỉ điểm danh trong khung ${attendanceOpenTime} – ${attendanceLockTime} của ngày học)`
+      : `Đã khóa điểm danh sau ${attendanceLockTime} đối với Giáo viên`;
+
+  const lockAlertMessage =
+    lockReason === 'before_open'
+      ? `Chưa đến giờ mở điểm danh (${attendanceOpenTime}). Khung giờ điểm danh cho Giáo viên là ${attendanceOpenTime} – ${attendanceLockTime}.`
+      : lockReason === 'future_day'
+      ? `Chưa đến ngày điểm danh. Giáo viên chỉ điểm danh trong khung giờ ${attendanceOpenTime} – ${attendanceLockTime} của ngày hôm đó.`
+      : `Đã khóa điểm danh sau ${attendanceLockTime} đối với Giáo viên. Vui lòng liên hệ Ban Giám Hiệu (BGH) để cập nhật.`;
+
   // Chế độ xem Báo cáo thống kê & Cảnh báo sớm (chỉ dành cho GV và BGH)
   const [showAnalyticsReport, setShowAnalyticsReport] = useState(false);
 
-  // Modal BGH: Quản lý Lịch nghỉ lễ & Học bù + Modal Huỷ điểm danh
+  // Modal BGH: Quản lý Lịch nghỉ lễ & Học bù + Modal Huỷ điểm danh + Modal Cài đặt Khoá điểm danh
   const [showHolidayModal, setShowHolidayModal] = useState(false);
   const [showCancelAttendanceModal, setShowCancelAttendanceModal] = useState(false);
+  const [showLockModal, setShowLockModal] = useState(false);
 
   // Modal Xuất Excel theo Ngày / Tuần / Tháng
   const [showExportModal, setShowExportModal] = useState(false);
@@ -235,10 +292,24 @@ export default function TeacherAttendance({
     });
   };
 
+  // Lưu cấu hình khung giờ mở & khóa điểm danh linh hoạt lên Firebase qua onUpdateSettings
+  const handleSaveLockSettings = async (enabled: boolean, openTimeStr: string, lockTimeStr: string) => {
+    if (!onUpdateSettings) {
+      throw new Error('Không tìm thấy hàm đồng bộ cấu hình hệ thống.');
+    }
+    const baseSettings: AppSettings = settings || defaultSettings;
+    await onUpdateSettings({
+      ...baseSettings,
+      attendanceLockEnabled: enabled,
+      attendanceOpenTime: openTimeStr,
+      attendanceLockTime: lockTimeStr
+    });
+  };
+
   // Cập nhật trạng thái điểm danh
   const handleStatusChange = async (student: Student, newStatus: 'present' | 'absent' | 'late' | 'leave_early') => {
     if (isLockedByCutoff) {
-      showAlert('Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên. Vui lòng liên hệ Ban Giám Hiệu (BGH) để cập nhật.', 'error');
+      showAlert(lockAlertMessage, 'error');
       return;
     }
 
@@ -302,7 +373,7 @@ export default function TeacherAttendance({
   const handleSaveReason = (student: Student, reason: string) => {
     if (dayInfo.isBlocked || isLockedByCutoff) {
       if (isLockedByCutoff) {
-        showAlert('Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên.', 'error');
+        showAlert(lockAlertMessage, 'error');
       }
       return;
     }
@@ -412,7 +483,7 @@ export default function TeacherAttendance({
   // Điểm danh nhanh: Đánh dấu tất cả có mặt
   const handleMarkAllPresent = () => {
     if (isLockedByCutoff) {
-      showAlert('Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên. Vui lòng liên hệ Ban Giám Hiệu (BGH) để cập nhật.', 'error');
+      showAlert(lockAlertMessage, 'error');
       return;
     }
 
@@ -965,6 +1036,40 @@ export default function TeacherAttendance({
               </button>
             )}
 
+            {/* Nút BGH: Cài đặt Mở & Khoá điểm danh theo giờ linh hoạt (Chỉ hiển thị cho BGH / Admin) */}
+            {isAdminOrBGH && (
+              <button
+                type="button"
+                onClick={() => setShowLockModal(true)}
+                className={`flex-1 sm:flex-none px-3 py-2 font-bold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap cursor-pointer border ${
+                  attendanceLockEnabled
+                    ? 'bg-slate-800 hover:bg-slate-900 text-white border-slate-800'
+                    : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                }`}
+                title={
+                  attendanceLockEnabled
+                    ? `BGH cài đặt giờ mở & khóa điểm danh Giáo viên (Hiện tại: ${attendanceOpenTime} – ${attendanceLockTime})`
+                    : 'Điểm danh đang mở tự do — Bấm để cài đặt khung giờ mở/khóa'
+                }
+              >
+                {attendanceLockEnabled ? (
+                  <Lock className="w-4 h-4 text-amber-300 shrink-0" />
+                ) : (
+                  <Unlock className="w-4 h-4 text-emerald-600 shrink-0" />
+                )}
+                <span>Khoá điểm danh</span>
+                <span
+                  className={`px-1.5 py-0.2 text-[10px] font-mono font-extrabold rounded-full ${
+                    attendanceLockEnabled
+                      ? 'bg-amber-400/20 text-amber-200 border border-amber-300/30'
+                      : 'bg-emerald-600 text-white'
+                  }`}
+                >
+                  {attendanceLockEnabled ? `${attendanceOpenTime}–${attendanceLockTime}` : 'Đang mở'}
+                </span>
+              </button>
+            )}
+
             {/* Nút BGH: Huỷ điểm danh nhầm (Chỉ hiển thị cho BGH / Admin) */}
             {isAdminOrBGH && (
               <button
@@ -1008,7 +1113,7 @@ export default function TeacherAttendance({
                 }`}
                 title={
                   isLockedByCutoff
-                    ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên'
+                    ? lockTooltipText
                     : 'Đánh dấu tất cả học sinh có mặt hôm nay'
                 }
               >
@@ -1034,24 +1139,52 @@ export default function TeacherAttendance({
         </div>
       </div>
 
-      {/* Banner thông báo KHÓA điểm danh sau 07:45 sáng đối với Giáo viên (BGH không bị khóa) */}
+      {/* Banner thông báo KHÓA điểm danh ngoài khung giờ quy định đối với Giáo viên (BGH không bị khóa) */}
       {!(showAnalyticsReport && enableAttendanceAnalytics) && !dayInfo.isBlocked && isLockedByCutoff && (
-        <div className="mb-4 p-3.5 sm:p-4 rounded-2xl bg-rose-50 border border-rose-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className={`mb-4 p-3.5 sm:p-4 rounded-2xl border shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+          lockReason === 'before_open' || lockReason === 'future_day'
+            ? 'bg-amber-50 border-amber-200'
+            : 'bg-rose-50 border-rose-200'
+        }`}>
           <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
-              <Lock className="w-5 h-5" />
+            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              lockReason === 'before_open' || lockReason === 'future_day'
+                ? 'bg-amber-100 text-amber-700'
+                : 'bg-rose-100 text-rose-700'
+            }`}>
+              {lockReason === 'before_open' || lockReason === 'future_day' ? (
+                <Clock className="w-5 h-5" />
+              ) : (
+                <Lock className="w-5 h-5" />
+              )}
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm sm:text-base font-bold text-rose-950">
-                  Đã khóa điểm danh sau 07:45 sáng (Chế độ chỉ xem)
+                <span className={`text-sm sm:text-base font-bold ${
+                  lockReason === 'before_open' || lockReason === 'future_day'
+                    ? 'text-amber-950'
+                    : 'text-rose-950'
+                }`}>
+                  {lockReason === 'before_open'
+                    ? `Chưa đến giờ mở điểm danh (${attendanceOpenTime})`
+                    : lockReason === 'future_day'
+                    ? `Chưa đến ngày điểm danh (${formattedDisplayDate})`
+                    : `Đã khóa điểm danh sau ${attendanceLockTime} (Chế độ chỉ xem)`}
                 </span>
-                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-200/80 text-rose-900">
+                <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                  lockReason === 'before_open' || lockReason === 'future_day'
+                    ? 'bg-amber-200/80 text-amber-900'
+                    : 'bg-rose-200/80 text-rose-900'
+                }`}>
                   Hiện tại: {currentTimeDisplay}
                 </span>
               </div>
-              <p className="text-xs text-rose-800 mt-0.5">
-                Quy định nhà trường khóa thao tác điểm danh sau <strong>07:45</strong> sáng đối với Giáo viên. Nếu cần cập nhật bổ sung, vui lòng báo <strong>Ban Giám Hiệu (BGH)</strong> hỗ trợ.
+              <p className={`text-xs mt-0.5 ${
+                lockReason === 'before_open' || lockReason === 'future_day'
+                  ? 'text-amber-800'
+                  : 'text-rose-800'
+              }`}>
+                Khung giờ mở điểm danh cho Giáo viên là từ <strong className="font-mono">{attendanceOpenTime}</strong> đến <strong className="font-mono">{attendanceLockTime}</strong> mỗi ngày học. Nếu cần cập nhật ngoài khung giờ, vui lòng báo <strong>Ban Giám Hiệu (BGH)</strong> hỗ trợ.
               </p>
             </div>
           </div>
@@ -1478,7 +1611,7 @@ export default function TeacherAttendance({
                       } ${isLockedByCutoff ? 'opacity-50 cursor-not-allowed' : 'active:scale-95'} ${role !== 'admin' && !isLockedByCutoff ? 'opacity-80' : ''}`}
                       title={
                         isLockedByCutoff
-                          ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên'
+                          ? lockTooltipText
                           : role !== 'admin'
                           ? 'Chỉ Admin mới có quyền bấm Có mặt'
                           : 'Bấm 2 lần để tắt điểm danh'
@@ -1497,7 +1630,7 @@ export default function TeacherAttendance({
                           ? 'bg-red-600 text-white shadow-xs'
                           : 'bg-slate-100 text-slate-700 hover:bg-red-50 hover:text-red-700 border border-slate-200/60'
                       } ${isLockedByCutoff ? 'opacity-50 cursor-not-allowed' : 'active:scale-95'}`}
-                      title={isLockedByCutoff ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên' : undefined}
+                      title={isLockedByCutoff ? lockTooltipText : undefined}
                     >
                       <XCircle className="w-3.5 h-3.5" />
                       <span>Vắng</span>
@@ -1512,7 +1645,7 @@ export default function TeacherAttendance({
                           ? 'bg-amber-500 text-white shadow-xs'
                           : 'bg-slate-100 text-slate-700 hover:bg-amber-50 hover:text-amber-700 border border-slate-200/60'
                       } ${isLockedByCutoff ? 'opacity-50 cursor-not-allowed' : 'active:scale-95'}`}
-                      title={isLockedByCutoff ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên' : undefined}
+                      title={isLockedByCutoff ? lockTooltipText : undefined}
                     >
                       <Clock className="w-3.5 h-3.5" />
                       <span>Trễ</span>
@@ -1527,7 +1660,7 @@ export default function TeacherAttendance({
                           ? 'bg-indigo-600 text-white shadow-xs'
                           : 'bg-slate-100 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 border border-slate-200/60'
                       } ${isLockedByCutoff ? 'opacity-50 cursor-not-allowed' : 'active:scale-95'}`}
-                      title={isLockedByCutoff ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên' : undefined}
+                      title={isLockedByCutoff ? lockTooltipText : undefined}
                     >
                       <span>Về sớm</span>
                     </button>
@@ -1705,7 +1838,7 @@ export default function TeacherAttendance({
                               } ${isLockedByCutoff ? 'cursor-not-allowed' : ''} ${role !== 'admin' && !isLockedByCutoff ? 'opacity-80' : ''}`}
                               title={
                                 isLockedByCutoff
-                                  ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên'
+                                  ? lockTooltipText
                                   : role !== 'admin'
                                   ? 'Chỉ Admin mới có quyền bấm Có mặt'
                                   : 'Bấm 2 lần để tắt điểm danh'
@@ -1727,7 +1860,7 @@ export default function TeacherAttendance({
                                   ? 'text-slate-400'
                                   : 'text-slate-600 hover:text-red-700 hover:bg-red-50'
                               } ${isLockedByCutoff ? 'cursor-not-allowed' : ''}`}
-                              title={isLockedByCutoff ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên' : undefined}
+                              title={isLockedByCutoff ? lockTooltipText : undefined}
                             >
                               <XCircle className={`w-3.5 h-3.5 ${currentStatus === 'absent' ? 'text-white' : 'text-red-500'}`} />
                               Vắng mặt
@@ -1745,7 +1878,7 @@ export default function TeacherAttendance({
                                   ? 'text-slate-400'
                                   : 'text-slate-600 hover:text-amber-700 hover:bg-amber-50'
                               } ${isLockedByCutoff ? 'cursor-not-allowed' : ''}`}
-                              title={isLockedByCutoff ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên' : undefined}
+                              title={isLockedByCutoff ? lockTooltipText : undefined}
                             >
                               <Clock className={`w-3.5 h-3.5 ${currentStatus === 'late' ? 'text-white' : 'text-amber-500'}`} />
                               Đi trễ
@@ -1763,7 +1896,7 @@ export default function TeacherAttendance({
                                   ? 'text-slate-400'
                                   : 'text-slate-600 hover:text-indigo-700 hover:bg-indigo-50'
                               } ${isLockedByCutoff ? 'cursor-not-allowed' : ''}`}
-                              title={isLockedByCutoff ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên' : undefined}
+                              title={isLockedByCutoff ? lockTooltipText : undefined}
                             >
                               Về sớm
                             </button>
@@ -1816,7 +1949,7 @@ export default function TeacherAttendance({
                             }`}
                             title={
                               isLockedByCutoff
-                                ? 'Đã khóa điểm danh sau 07:45 sáng đối với Giáo viên'
+                                ? lockTooltipText
                                 : 'Bấm vào để nhập hoặc sửa lý do'
                             }
                           >
@@ -2109,6 +2242,17 @@ export default function TeacherAttendance({
           allStudents={allStudents && allStudents.length > 0 ? allStudents : students}
           holidays={holidays}
           onClose={() => setShowCancelAttendanceModal(false)}
+        />
+      )}
+
+      {/* Modal BGH: Cài đặt giờ Mở & Khoá điểm danh linh hoạt */}
+      {showLockModal && isAdminOrBGH && (
+        <AttendanceLockModal
+          lockEnabled={attendanceLockEnabled}
+          openTime={attendanceOpenTime}
+          lockTime={attendanceLockTime}
+          onSave={handleSaveLockSettings}
+          onClose={() => setShowLockModal(false)}
         />
       )}
     </div>

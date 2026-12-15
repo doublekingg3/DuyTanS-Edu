@@ -37,6 +37,11 @@
         { "name": "loginBackground", "type": "string" },
         { "name": "appName", "type": "string" },
         { "name": "disablePortal", "type": "boolean" },
+        { "name": "enableAttendanceAnalytics", "type": "boolean" },
+        { "name": "attendanceHolidays", "type": "array" },
+        { "name": "attendanceLockEnabled", "type": "boolean" },
+        { "name": "attendanceOpenTime", "type": "string" },
+        { "name": "attendanceLockTime", "type": "string" },
         { "name": "updatedAt", "type": "string" }
       ],
       "access": {

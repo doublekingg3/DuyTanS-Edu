@@ -22,6 +22,9 @@ export interface AppSettings {
   enableAttendanceAnalytics?: boolean;
   specialSubjects?: string;
   attendanceHolidays?: AttendanceHoliday[];
+  attendanceLockEnabled?: boolean;
+  attendanceOpenTime?: string; // Giờ bắt đầu mở điểm danh "HH:mm" (24h), mặc định "06:30"
+  attendanceLockTime?: string; // Giờ khóa điểm danh "HH:mm" (24h), mặc định "07:45"
 }
 
 export const defaultSettings: AppSettings = {
@@ -35,7 +38,10 @@ export const defaultSettings: AppSettings = {
   disablePortal: false,
   enableAttendanceAnalytics: false,
   specialSubjects: "Math, Tiếng Anh",
-  attendanceHolidays: []
+  attendanceHolidays: [],
+  attendanceLockEnabled: true,
+  attendanceOpenTime: "06:30",
+  attendanceLockTime: "07:45"
 };
 
 export interface GamificationData {

@@ -185,11 +185,21 @@ export function parseAttendanceTime(timeStr?: string): { seconds: number; format
  * Lấy thời gian điểm danh của lớp từ danh sách bản ghi các học sinh trong ngày
  * (ưu tiên lấy mốc thời gian hoàn thành mới nhất trong ngày)
  */
-function resolveClassAttendanceTime(times: Array<string | undefined>): {
+function resolveClassAttendanceTime(
+  times: Array<string | undefined>,
+  cutoffTimeStr: string = '07:45'
+): {
   attendanceTime?: string;
   isLateAttendanceTime?: boolean;
 } {
-  const CUTOFF_SECONDS = 7 * 3600 + 45 * 60; // 07:45:00
+  let cutoffSeconds = 7 * 3600 + 45 * 60; // mặc định 07:45:00
+  if (cutoffTimeStr && /^\d{2}:\d{2}$/.test(cutoffTimeStr)) {
+    const [ch, cm] = cutoffTimeStr.split(':').map(Number);
+    if (!isNaN(ch) && !isNaN(cm) && ch >= 0 && ch <= 23 && cm >= 0 && cm <= 59) {
+      cutoffSeconds = ch * 3600 + cm * 60;
+    }
+  }
+
   let latest: { seconds: number; formatted: string } | null = null;
   let rawFallback: string | undefined;
 
@@ -205,7 +215,7 @@ function resolveClassAttendanceTime(times: Array<string | undefined>): {
   if (latest) {
     return {
       attendanceTime: latest.formatted,
-      isLateAttendanceTime: latest.seconds > CUTOFF_SECONDS
+      isLateAttendanceTime: latest.seconds > cutoffSeconds
     };
   }
 
@@ -244,7 +254,8 @@ export function getSchoolDaysOfWeek(dateStr: string): string[] {
 export function getAdminDailyStats(
   classes: SchoolClass[],
   students: Student[],
-  dateStr: string
+  dateStr: string,
+  cutoffTimeStr: string = '07:45'
 ): {
   classStats: ClassDailyStat[];
   summary: {
@@ -302,7 +313,7 @@ export function getAdminDailyStats(
     const isDone = cStudents.length > 0 && markedCount > 0;
     const rate = isDone && cStudents.length > 0 ? Math.round((present / cStudents.length) * 100) : 0;
     const { attendanceTime, isLateAttendanceTime } = isDone
-      ? resolveClassAttendanceTime(recordedTimes)
+      ? resolveClassAttendanceTime(recordedTimes, cutoffTimeStr)
       : {};
 
     if (isDone) {
@@ -599,7 +610,8 @@ export function getAdminMonthlyStats(
  */
 export function getTeacherClassDailyList(
   classStudents: Student[],
-  centerDateStr: string = new Date().toISOString().split('T')[0]
+  centerDateStr: string = new Date().toISOString().split('T')[0],
+  cutoffTimeStr: string = '07:45'
 ): TeacherDayRow[] {
   // Lấy các ngày trong tuần hiện tại (hoặc tuần của ngày centerDateStr)
   const days = getSchoolDaysOfWeek(centerDateStr);
@@ -640,7 +652,7 @@ export function getTeacherClassDailyList(
     const isDone = classStudents.length > 0 && markedCount > 0;
     const rate = isDone && classStudents.length > 0 ? Math.round((present / classStudents.length) * 100) : 0;
     const { attendanceTime, isLateAttendanceTime } = isDone
-      ? resolveClassAttendanceTime(recordedTimes)
+      ? resolveClassAttendanceTime(recordedTimes, cutoffTimeStr)
       : {};
 
     return {
