@@ -70,6 +70,32 @@
         "update": "Anyone",
         "delete": "Anyone"
       }
+    },
+    {
+      "name": "attendance_history",
+      "description": "Audit log of attendance marking actions by Teachers and School Board (BGH)",
+      "fields": [
+        { "name": "date", "type": "string" },
+        { "name": "time", "type": "string" },
+        { "name": "timestamp", "type": "string" },
+        { "name": "classId", "type": "string" },
+        { "name": "className", "type": "string" },
+        { "name": "actorName", "type": "string" },
+        { "name": "actorRole", "type": "string" },
+        { "name": "actorId", "type": "string" },
+        { "name": "actionType", "type": "string" },
+        { "name": "studentId", "type": "string" },
+        { "name": "studentName", "type": "string" },
+        { "name": "status", "type": "string" },
+        { "name": "reason", "type": "string" },
+        { "name": "affectedCount", "type": "number" }
+      ],
+      "access": {
+        "read": "Anyone",
+        "create": "Anyone",
+        "update": "Anyone",
+        "delete": "Anyone"
+      }
     }
   ]
 }

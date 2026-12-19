@@ -302,12 +302,40 @@ export interface Student {
   parentName?: string;
   parentPhone?: string;
   password?: string;
-  attendanceRecords?: Record<string, { status: 'present' | 'late' | 'absent' | 'leave_early', reason?: string, time: string }>;
+  attendanceRecords?: Record<
+    string,
+    {
+      status: 'present' | 'late' | 'absent' | 'leave_early';
+      reason?: string;
+      time: string;
+      markedBy?: string;
+      markedByRole?: 'admin' | 'teacher' | 'subject_teacher' | 'staff' | string;
+      markedById?: string;
+    }
+  >;
   weeklyData?: Record<number, WeeklyData>;
   monthlyData?: Record<number, MonthlyData>;
   comments: Comment[];
   notifications: Notification[];
   historicalRecords?: { schoolYearId?: string, classId: string, className?: string, grades: Grades, term1Grades?: Grades, term2Grades?: Grades, yearGrades?: Grades, academicPerformance?: string, conduct?: string }[];
+}
+
+export interface AttendanceHistoryLog {
+  id: string;
+  date: string; // YYYY-MM-DD (ngày được điểm danh)
+  time: string; // HH:mm:ss (giờ điểm danh)
+  timestamp: string; // ISO string để sắp xếp chính xác
+  classId: string;
+  className: string;
+  actorName: string; // Tên GV hoặc BGH điểm danh
+  actorRole: 'admin' | 'teacher' | 'subject_teacher' | 'staff' | string;
+  actorId?: string;
+  actionType: 'mark_all_present' | 'mark_student' | 'update_reason' | 'unmark_student';
+  studentId?: string;
+  studentName?: string;
+  status?: 'present' | 'late' | 'absent' | 'leave_early';
+  reason?: string;
+  affectedCount?: number;
 }
 
 export const initialUsers: UserAccount[] = [

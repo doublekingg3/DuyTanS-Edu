@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Student, UserAccount, SchoolClass, AppSettings, AttendanceHoliday, defaultSettings } from '../data';
 import { 
   Calendar, 
@@ -17,13 +17,16 @@ import {
   HelpCircle,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   RotateCcw,
   Edit2,
   X,
   BarChart3,
   ArrowRight,
   Lock,
-  Unlock
+  Unlock,
+  History,
+  MoreHorizontal
 } from 'lucide-react';
 import { useAlert } from '../contexts/AlertContext';
 import { canUserEdit } from '../lib/permissions';
@@ -31,6 +34,8 @@ import AttendanceAnalyticsReport from './AttendanceAnalyticsReport';
 import AttendanceHolidayManagerModal from './AttendanceHolidayManagerModal';
 import CancelAttendanceModal from './CancelAttendanceModal';
 import AttendanceLockModal from './AttendanceLockModal';
+import AttendanceHistoryModal from './AttendanceHistoryModal';
+import { recordAttendanceHistoryLog } from '../lib/attendanceHistoryUtils';
 import {
   getAttendanceDayInfo,
   isAttendanceDayBlocked,
@@ -185,10 +190,41 @@ export default function TeacherAttendance({
   // Chế độ xem Báo cáo thống kê & Cảnh báo sớm (chỉ dành cho GV và BGH)
   const [showAnalyticsReport, setShowAnalyticsReport] = useState(false);
 
-  // Modal BGH: Quản lý Lịch nghỉ lễ & Học bù + Modal Huỷ điểm danh + Modal Cài đặt Khoá điểm danh
+  // Modal BGH & Lịch sử điểm danh + Menu dropdown "Thêm"
   const [showHolidayModal, setShowHolidayModal] = useState(false);
   const [showCancelAttendanceModal, setShowCancelAttendanceModal] = useState(false);
   const [showLockModal, setShowLockModal] = useState(false);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showMoreMenu) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(event.target as Node)) {
+        setShowMoreMenu(false);
+      }
+    };
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowMoreMenu(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [showMoreMenu]);
+
+  // Thông tin tài khoản đang thực hiện điểm danh (để ghi Lịch sử điểm danh: GV nào hay BGH)
+  const currentActorRole =
+    role === 'admin' || user?.role === 'admin'
+      ? 'admin'
+      : (user?.role || role || 'teacher');
+  const currentActorName =
+    user?.fullName || (currentActorRole === 'admin' ? 'Ban Giám Hiệu' : 'Giáo viên');
+  const currentActorId = user?.id || '';
+  const activeClassDisplayName = className || currentClass?.name || 'Lớp học';
 
   // Modal Xuất Excel theo Ngày / Tuần / Tháng
   const [showExportModal, setShowExportModal] = useState(false);
@@ -333,6 +369,12 @@ export default function TeacherAttendance({
     
     // Bấm lần thứ 2 (khi đã có trạng thái này) -> Tắt điểm danh / Hủy đánh dấu (xoá triệt để trên Firestore)
     if (existingForDate?.status === newStatus) {
+      const unmarkTimeStr = new Date().toLocaleTimeString('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false
+      });
       try {
         await deleteSingleStudentAttendanceInFirestore(student.id, attendanceDate);
       } catch (err) {
@@ -344,6 +386,18 @@ export default function TeacherAttendance({
           attendanceRecords: newRecords
         });
       }
+      void recordAttendanceHistoryLog({
+        date: attendanceDate,
+        time: unmarkTimeStr,
+        classId: student.classId || classId,
+        className: activeClassDisplayName,
+        actorName: currentActorName,
+        actorRole: currentActorRole,
+        actorId: currentActorId || undefined,
+        actionType: 'unmark_student',
+        studentId: student.id,
+        studentName: student.fullName
+      });
       return;
     }
 
@@ -361,12 +415,28 @@ export default function TeacherAttendance({
         [attendanceDate]: {
           status: newStatus,
           reason: newStatus === 'present' ? '' : (existingForDate?.reason || ''),
-          time: timeStr
+          time: timeStr,
+          markedBy: currentActorName,
+          markedByRole: currentActorRole,
+          ...(currentActorId ? { markedById: currentActorId } : {})
         }
       }
     };
 
     onEditStudent(updatedStudent);
+    void recordAttendanceHistoryLog({
+      date: attendanceDate,
+      time: timeStr,
+      classId: student.classId || classId,
+      className: activeClassDisplayName,
+      actorName: currentActorName,
+      actorRole: currentActorRole,
+      actorId: currentActorId || undefined,
+      actionType: 'mark_student',
+      studentId: student.id,
+      studentName: student.fullName,
+      status: newStatus
+    });
   };
 
   // Cập nhật lý do
@@ -392,12 +462,31 @@ export default function TeacherAttendance({
         ...currentRecords,
         [attendanceDate]: {
           ...existingForDate,
-          reason: reason.trim()
+          reason: reason.trim(),
+          markedBy: existingForDate.markedBy || currentActorName,
+          markedByRole: existingForDate.markedByRole || currentActorRole,
+          ...(existingForDate.markedById || currentActorId
+            ? { markedById: existingForDate.markedById || currentActorId }
+            : {})
         }
       }
     };
 
     onEditStudent(updatedStudent);
+    void recordAttendanceHistoryLog({
+      date: attendanceDate,
+      time: timeStr,
+      classId: student.classId || classId,
+      className: activeClassDisplayName,
+      actorName: currentActorName,
+      actorRole: currentActorRole,
+      actorId: currentActorId || undefined,
+      actionType: 'update_reason',
+      studentId: student.id,
+      studentName: student.fullName,
+      status: existingForDate.status,
+      reason: reason.trim()
+    });
     setEditingReasonStudentId(null);
   };
 
@@ -517,11 +606,27 @@ export default function TeacherAttendance({
           [attendanceDate]: {
             status: 'present',
             reason: '',
-            time: timeStr
+            time: timeStr,
+            markedBy: currentActorName,
+            markedByRole: currentActorRole,
+            ...(currentActorId ? { markedById: currentActorId } : {})
           }
         }
       };
       onEditStudent(updatedStudent);
+    });
+
+    void recordAttendanceHistoryLog({
+      date: attendanceDate,
+      time: timeStr,
+      classId,
+      className: activeClassDisplayName,
+      actorName: currentActorName,
+      actorRole: currentActorRole,
+      actorId: currentActorId || undefined,
+      actionType: 'mark_all_present',
+      status: 'present',
+      affectedCount: sortedStudents.length
     });
 
     showAlert(`Đã điểm danh Có mặt cho toàn bộ ${sortedStudents.length} học sinh ngày ${formattedDisplayDate}`, 'success');
@@ -1036,42 +1141,117 @@ export default function TeacherAttendance({
               </button>
             )}
 
-            {/* Nút BGH: Cài đặt Mở & Khoá điểm danh theo giờ linh hoạt (Chỉ hiển thị cho BGH / Admin) */}
-            {isAdminOrBGH && (
-              <button
-                type="button"
-                onClick={() => setShowLockModal(true)}
-                className={`flex-1 sm:flex-none px-3 py-2 font-bold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap cursor-pointer border ${
-                  attendanceLockEnabled
-                    ? 'bg-slate-800 hover:bg-slate-900 text-white border-slate-800'
-                    : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
-                }`}
-                title={
-                  attendanceLockEnabled
-                    ? `BGH cài đặt giờ mở & khóa điểm danh Giáo viên (Hiện tại: ${attendanceOpenTime} – ${attendanceLockTime})`
-                    : 'Điểm danh đang mở tự do — Bấm để cài đặt khung giờ mở/khóa'
-                }
-              >
-                {attendanceLockEnabled ? (
-                  <Lock className="w-4 h-4 text-amber-300 shrink-0" />
-                ) : (
-                  <Unlock className="w-4 h-4 text-emerald-600 shrink-0" />
-                )}
-                <span>Khoá điểm danh</span>
-              </button>
-            )}
+            {/* Nút gom chức năng "Thêm" (Lịch sử điểm danh, Khoá điểm danh, Huỷ điểm danh) */}
+            {role !== 'parent' && (
+              <div className="relative flex-1 sm:flex-none" ref={moreMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowMoreMenu(prev => !prev)}
+                  className={`w-full sm:w-auto px-3 py-2 font-bold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap cursor-pointer border ${
+                    showMoreMenu
+                      ? 'bg-slate-800 text-white border-slate-800'
+                      : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                  }`}
+                  title="Lịch sử điểm danh, Khoá điểm danh & Huỷ điểm danh"
+                  aria-expanded={showMoreMenu}
+                >
+                  <MoreHorizontal className="w-4 h-4 shrink-0" />
+                  <span>Thêm</span>
+                  <ChevronDown className={`w-3.5 h-3.5 shrink-0 transition-transform ${showMoreMenu ? 'rotate-180' : ''}`} />
+                </button>
 
-            {/* Nút BGH: Huỷ điểm danh nhầm (Chỉ hiển thị cho BGH / Admin) */}
-            {isAdminOrBGH && (
-              <button
-                type="button"
-                onClick={() => setShowCancelAttendanceModal(true)}
-                className="flex-1 sm:flex-none px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap cursor-pointer"
-                title="BGH huỷ dữ liệu điểm danh nhầm (theo lớp hoặc toàn trường)"
-              >
-                <RotateCcw className="w-4 h-4 text-rose-600 shrink-0" />
-                <span>Huỷ điểm danh</span>
-              </button>
+                {showMoreMenu && (
+                  <div className="absolute right-0 mt-2 w-60 bg-white rounded-2xl shadow-xl border border-slate-200 py-1.5 z-40 animate-in fade-in slide-in-from-top-1 duration-150">
+                    {/* Lịch sử điểm danh */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        setShowHistoryModal(true);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-teal-50/70 transition-colors flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <div className="w-8 h-8 rounded-lg bg-teal-50 border border-teal-200 text-teal-700 flex items-center justify-center shrink-0">
+                        <History className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs sm:text-sm font-bold text-slate-800">
+                          Lịch sử điểm danh
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate">
+                          Xem GV / BGH điểm danh theo giờ
+                        </div>
+                      </div>
+                    </button>
+
+                    {/* Khoá điểm danh (Chỉ BGH / Admin) */}
+                    {isAdminOrBGH && (
+                      <>
+                        <div className="my-1 border-t border-slate-100" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowMoreMenu(false);
+                            setShowLockModal(true);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 transition-colors flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <div className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                            attendanceLockEnabled
+                              ? 'bg-slate-800 border-slate-800 text-amber-300'
+                              : 'bg-emerald-50 border-emerald-200 text-emerald-600'
+                          }`}>
+                            {attendanceLockEnabled ? (
+                              <Lock className="w-4 h-4" />
+                            ) : (
+                              <Unlock className="w-4 h-4" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-xs sm:text-sm font-bold text-slate-800">
+                                Khoá điểm danh
+                              </span>
+                              <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md ${
+                                attendanceLockEnabled
+                                  ? 'bg-slate-100 text-slate-700'
+                                  : 'bg-emerald-100 text-emerald-700'
+                              }`}>
+                                {attendanceLockEnabled ? `${attendanceOpenTime}–${attendanceLockTime}` : 'Đang mở'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              Cài đặt giờ mở &amp; khóa cho GV
+                            </div>
+                          </div>
+                        </button>
+
+                        {/* Huỷ điểm danh (Chỉ BGH / Admin) */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowMoreMenu(false);
+                            setShowCancelAttendanceModal(true);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left hover:bg-rose-50/70 transition-colors flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <div className="w-8 h-8 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                            <RotateCcw className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs sm:text-sm font-bold text-rose-700">
+                              Huỷ điểm danh
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              Xoá dữ liệu điểm danh nhầm
+                            </div>
+                          </div>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Nút Báo cáo thống kê & Cảnh báo sớm (Chỉ hiển thị cho Giáo viên & BGH khi bật trong Cấu hình hệ thống) */}
@@ -1273,26 +1453,6 @@ export default function TeacherAttendance({
               </p>
             </div>
           </div>
-        </div>
-      )}
-
-      {!(showAnalyticsReport && enableAttendanceAnalytics) && dayInfo.isWeekend && dayInfo.isBlocked && !dayInfo.isHoliday && (
-        <div className="mb-4 p-3.5 rounded-2xl bg-slate-100 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 text-slate-600">
-            <CalendarOff className="w-4 h-4 text-slate-500 shrink-0" />
-            <span className="text-xs sm:text-sm font-semibold">
-              {dayInfo.dayNameVi} ({formattedDisplayDate}) là ngày cuối tuần — Không điểm danh (không tính ngày vắng).
-            </span>
-          </div>
-          {isAdminOrBGH && (
-            <button
-              type="button"
-              onClick={() => setShowHolidayModal(true)}
-              className="text-xs font-bold text-teal-700 hover:text-teal-900 underline self-start sm:self-center cursor-pointer"
-            >
-              Mở học bù ngày này?
-            </button>
-          )}
         </div>
       )}
 
@@ -2244,6 +2404,20 @@ export default function TeacherAttendance({
           lockTime={attendanceLockTime}
           onSave={handleSaveLockSettings}
           onClose={() => setShowLockModal(false)}
+        />
+      )}
+
+      {/* Modal Lịch sử điểm danh (GV nào điểm danh / BGH điểm danh theo Thứ, Ngày, Giờ) */}
+      {showHistoryModal && (
+        <AttendanceHistoryModal
+          isAdminOrBGH={isAdminOrBGH}
+          classes={classes || []}
+          students={students}
+          allStudents={allStudents && allStudents.length > 0 ? allStudents : students}
+          currentClassId={classId}
+          attendanceLockTime={attendanceLockTime}
+          onJumpToDate={(dStr) => setAttendanceDate(dStr)}
+          onClose={() => setShowHistoryModal(false)}
         />
       )}
     </div>
